@@ -1,9 +1,15 @@
 
 class CLI {
-    constructor(argv) {
-        this.argv = argv;
+    static parse(argv) {
+        const options = {
+            action: null,
+            target: null,
+            lines: 20,
+            help: false
+        };
 
-        this.actions = [
+        const actions = [
+            "--init",
             "--start",
             "--stop",
             "--restart",
@@ -11,218 +17,125 @@ class CLI {
             "--logs"
         ];
 
-        this.valueOptions = [
-            "--init",
-            "--project",
-            "--lines"
-        ];
+        const seen = new Set();
 
-        this.allowedOptions = [
-            ...this.actions,
-            ...this.valueOptions,
-            "--help"
-        ];
-    }
+        for (let i = 0; i < argv.length; i++) {
+            const arg = argv[i];
 
-    parse() {
-        const options = {};
+            if (arg === "--help" || arg === "-h") {
+                if (seen.has("--help")) {
+                    throw new Error("Duplicate option: --help");
+                }
 
-        for (let i = 0; i < this.argv.length; i++) {
-            const key = this.argv[i];
-
-            if (!key.startsWith("--")) {
-                throw new Error(`Unexpected argument: ${key}`);
-            }
-
-            if (!this.allowedOptions.includes(key)) {
-                throw new Error(`Unknown option: ${key}`);
-            }
-
-            if (options[key] !== undefined) {
-                throw new Error(`Duplicate option: ${key}`);
-            }
-
-            if (key === "--help") {
+                seen.add("--help");
                 options.help = true;
                 continue;
             }
 
-            const next = this.argv[i + 1];
+            if (actions.includes(arg)) {
+                if (seen.has(arg)) {
+                    throw new Error(`Duplicate option: ${arg}`);
+                }
 
-            // Action có giá trị tùy chọn
-            if (this.actions.includes(key)) {
-                if (!next || next.startsWith("--")) {
-                    options[key] = null;
-                } else {
-                    options[key] = next;
+                if (options.action) {
+                    throw new Error("Only one action is allowed.");
+                }
+
+                seen.add(arg);
+                options.action = arg.slice(2);
+
+                const next = argv[i + 1];
+
+                // --init, --start, --stop, --restart,
+                // --status, --logs có thể nhận target
+                if (next && !next.startsWith("--")) {
+                    options.target = next;
                     i++;
                 }
 
                 continue;
             }
 
-            // Init có thể không truyền tên project
-            if (
-                key === "--init" &&
-                (!next || next.startsWith("--"))
-            ) {
-                options[key] = null;
+            if (arg === "--lines") {
+                if (seen.has(arg)) {
+                    throw new Error("Duplicate option: --lines");
+                }
+
+                seen.add(arg);
+
+                const value = argv[++i];
+
+                if (!value || !/^\d+$/.test(value)) {
+                    throw new Error("--lines requires a positive integer.");
+                }
+
+                options.lines = Number(value);
+
+                if (options.lines < 1) {
+                    throw new Error("--lines must be greater than 0.");
+                }
+
                 continue;
             }
 
-            // Các option khác bắt buộc có value
-            if (!next || next.startsWith("--")) {
-                throw new Error(`Missing value for ${key}`);
+            throw new Error(`Unknown option or unexpected argument: ${arg}`);
+        }
+
+        if (options.help) {
+            if (options.action || options.target || seen.has("--lines")) {
+                throw new Error("--help cannot be combined with other options.");
             }
 
-            options[key] = next;
-            i++;
+            return options;
+        }
+
+        if (!options.action) {
+            throw new Error("Missing action. Use --help for instructions.");
+        }
+
+        if (options.action === "logs" && !options.target) {
+            throw new Error("--logs requires a process target.");
+        }
+
+        if (options.action !== "logs" && seen.has("--lines")) {
+            throw new Error("--lines can only be used with --logs.");
         }
 
         return options;
     }
 
-    validate(options) {
-        if (options.help) return;
-
-        const isInit = options["--init"] !== undefined;
-
-        const selectedActions = this.actions.filter(
-            action => options[action] !== undefined
-        );
-
-        if (isInit) {
-            if (
-                selectedActions.length > 0 ||
-                options["--project"] !== undefined ||
-                options["--lines"] !== undefined
-            ) {
-                throw new Error(
-                    "--init cannot be combined with other options"
-                );
-            }
-
-            return;
-        }
-
-        if (selectedActions.length !== 1) {
-            throw new Error(
-                "Specify exactly one action: --start, --stop, --restart, --status or --logs"
-            );
-        }
-
-        const action = selectedActions[0];
-        const instanceName = options[action];
-
-        if (
-            action === "--logs" &&
-            instanceName === null
-        ) {
-            throw new Error("--logs requires an instance name");
-        }
-
-        if (options["--lines"] !== undefined) {
-            const lines = Number(options["--lines"]);
-
-            if (
-                !Number.isInteger(lines) ||
-                lines < 1
-            ) {
-                throw new Error(
-                    "--lines must be a positive integer"
-                );
-            }
-
-            if (action !== "--logs") {
-                throw new Error(
-                    "--lines is only supported by --logs"
-                );
-            }
-        }
-
-        return true;
-    }
-
-    getAction(options) {
-        return this.actions.find(
-            action => options[action] !== undefined
-        );
-    }
-
-    help() {
+    static showHelp() {
         console.log(`
-==================================================
-               PROCESS MANAGER
-==================================================
+Process Manager
 
-INITIALIZE:
+Usage:
+  node runner.js --init [projectName]
 
+  node runner.js --start [target]
+  node runner.js --stop [target]
+  node runner.js --restart [target]
+  node runner.js --status [target]
+
+  node runner.js --logs projectName:instanceName [--lines N]
+
+Targets:
+  (empty)                 All processes
+  projectName             All processes in a project
+  projectName:instance    One specific process
+
+Examples:
   node runner.js --init
   node runner.js --init BE
 
-PROJECT:
-
-  --project <name>
-
-PROCESS ACTIONS:
-
-  --start [instance]
-  --stop [instance]
-  --restart [instance]
-  --status [instance]
-  --logs <instance>
-
-LOG OPTIONS:
-
-  --lines <number>
-
-HELP:
-
-  --help
-
-EXAMPLES:
-
-  # Initialize configuration
-  node runner.js --init
-
-  # Create project
-  node runner.js --init BE
-  node runner.js --init FE
-
-  # Start all projects
   node runner.js --start
+  node runner.js --start BE
+  node runner.js --start BE:BE
+  node runner.js --start API:gateway
 
-  # Start one instance globally
-  node runner.js --start gateway
-
-  # Start all instances in BE
-  node runner.js --project BE --start
-
-  # Start a specific instance
-  node runner.js --project BE --start gateway
-
-  # Stop all processes
-  node runner.js --stop
-
-  # Stop all BE processes
-  node runner.js --project BE --stop
-
-  # Restart a specific instance
-  node runner.js --project BE --restart gateway
-
-  # Check all processes
+  node runner.js --stop API:gateway
+  node runner.js --restart API
   node runner.js --status
-
-  # Check BE
-  node runner.js --project BE --status
-
-  # View logs
-  node runner.js --project BE --logs gateway
-
-  # View last 100 log lines
-  node runner.js --project BE --logs gateway --lines 100
-
-==================================================
+  node runner.js --logs API:gateway --lines 50
 `);
     }
 }

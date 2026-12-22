@@ -1,71 +1,79 @@
 
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 
 class StateManager {
-    constructor(filePath) {
-        this.filePath = path.resolve(filePath);
-
-        fs.mkdirSync(path.dirname(this.filePath), {
-            recursive: true
-        });
+    constructor(statePath = "../runtime/processes.json") {
+        this.statePath = path.resolve(__dirname, statePath);
+        this.stateDir = path.dirname(this.statePath);
+        this.state = {};
+        this.load();
     }
 
     load() {
-        if (!fs.existsSync(this.filePath)) {
-            return {};
+        fs.mkdirSync(this.stateDir, { recursive: true });
+
+        if (!fs.existsSync(this.statePath)) {
+            this.state = {};
+            this.save();
+            return this.state;
         }
 
         try {
-            const state = JSON.parse(
-                fs.readFileSync(this.filePath, "utf8")
-            );
+            const content = fs.readFileSync(this.statePath, "utf8");
+            this.state = JSON.parse(content);
 
-            if (!state || typeof state !== "object" || Array.isArray(state)) {
-                throw new Error("Invalid state structure");
+            if (!this.state || typeof this.state !== "object" ||
+                Array.isArray(this.state)) {
+                throw new Error("Invalid state structure.");
             }
 
-            return state;
+            return this.state;
         } catch (error) {
-            throw new Error(`Cannot read process state: ${error.message}`);
+            throw new Error(`Cannot load process state: ${error.message}`);
         }
     }
 
-    save(state) {
-        const tempPath = `${this.filePath}.tmp`;
+    save() {
+        fs.mkdirSync(this.stateDir, { recursive: true });
+
+        const tempPath = `${this.statePath}.${process.pid}.tmp`;
 
         fs.writeFileSync(
             tempPath,
-            JSON.stringify(state, null, 4),
+            JSON.stringify(this.state, null, 4),
             "utf8"
         );
 
-        // Rename giúp tránh file JSON bị ghi dở
-        fs.renameSync(tempPath, this.filePath);
+        fs.renameSync(tempPath, this.statePath);
     }
 
-    get(key) {
-        return this.load()[key] || null;
+    get(processId) {
+        return this.state[processId] || null;
     }
 
-    set(key, value) {
-        const state = this.load();
+    set(processId, data) {
+        this.state[processId] = {
+            ...data,
+            updatedAt: new Date().toISOString()
+        };
 
-        state[key] = value;
-
-        this.save(state);
+        this.save();
     }
 
-    delete(key) {
-        const state = this.load();
+    remove(processId) {
+        if (!Object.hasOwn(this.state, processId)) {
+            return false;
+        }
 
-        delete state[key];
+        delete this.state[processId];
+        this.save();
 
-        this.save(state);
+        return true;
     }
 
     getAll() {
-        return this.load();
+        return { ...this.state };
     }
 }
 

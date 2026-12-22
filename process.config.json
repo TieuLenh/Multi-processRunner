@@ -4,10 +4,10 @@
     "projects": {
         "BE": {
             "name": "BE",
-            "path": "D:/abc",
+            "path": "D:/hieuk/IT_Applications/Projects/mindware/backend",
             "instances": {
                 "gateway": {
-                    "path": "./backend/gateway",
+                    "path": "./gateway",
                     "cmd": ["npm.cmd", "run", "dev"],
                     "env": {
                         "SERVER_ID": "gateway",
@@ -16,20 +16,11 @@
                     "enabled": true
                 },
                 "auth": {
-                    "path": "./backend/auth",
+                    "path": "./services/auth-service",
                     "cmd": ["npm.cmd", "run", "dev"],
                     "env": {
                         "SERVER_ID": "auth",
-                        "PORT": "3001"
-                    },
-                    "enabled": true
-                },
-                "user": {
-                    "path": "./backend/user",
-                    "cmd": ["npm.cmd", "run", "dev"],
-                    "env": {
-                        "SERVER_ID": "user",
-                        "PORT": "3002"
+                        "PORT": "3050"
                     },
                     "enabled": true
                 }
@@ -37,21 +28,13 @@
         },
         "FE": {
             "name": "FE",
-            "path": "D:/abc",
+            "path": "D:/hieuk/IT_Applications/Projects/mindware/frontend",
             "instances": {
                 "admin": {
                     "path": "./frontend/admin",
                     "cmd": ["npm.cmd", "run", "dev"],
                     "env": {
                         "PORT": "5173"
-                    },
-                    "enabled": true
-                },
-                "client": {
-                    "path": "./frontend/client",
-                    "cmd": ["npm.cmd", "run", "dev"],
-                    "env": {
-                        "PORT": "5174"
                     },
                     "enabled": true
                 }

@@ -1,134 +1,88 @@
 
 const CLI = require("./core/CLI");
 const ConfigManager = require("./core/ConfigManager");
+const StateManager = require("./core/StateManager");
 const ProcessManager = require("./core/ProcessManager");
-
-// =================================
-// INITIALIZE
-// =================================
-
-const cli = new CLI(process.argv.slice(2));
-
-const configManager = new ConfigManager();
-
-// =================================
-// HELPERS
-// =================================
 
 function printResults(results) {
     if (!Array.isArray(results)) {
+        console.log(results);
         return;
     }
 
     console.table(results);
 }
 
-// =================================
-// EXECUTOR
-// =================================
-
-function execute(options) {
-    // Initialize
-    if (options["--init"] !== undefined) {
-        configManager.init(options["--init"]);
-        return;
-    }
-
-    // Load configuration
-    configManager.load();
-
-    // Initialize process manager
-    const manager = new ProcessManager(configManager);
-
-    const projectName = options["--project"];
-
-    const action = cli.getAction(options);
-
-    const instanceName = options[action];
-
-    const all = instanceName === null;
-
-    const lines = Number(options["--lines"]) || 30;
-
-    switch (action) {
-
-        case "--start": {
-            const result = manager.start(
-                projectName,
-                all ? undefined : instanceName
-            );
-
-            printResults(result);
-            break;
-        }
-
-        case "--stop": {
-            const result = manager.stop(
-                projectName,
-                all ? undefined : instanceName
-            );
-
-            printResults(result);
-            break;
-        }
-
-        case "--restart": {
-            const result = manager.restart(
-                projectName,
-                all ? undefined : instanceName
-            );
-
-            printResults(result);
-            break;
-        }
-
-        case "--status": {
-            const result = manager.status(
-                projectName,
-                all ? undefined : instanceName
-            );
-
-            printResults(result);
-            break;
-        }
-
-        case "--logs": {
-            manager.logs(
-                projectName,
-                instanceName,
-                lines
-            );
-
-            break;
-        }
-
-        default:
-            cli.help();
-    }
-}
-
-// =================================
-// MAIN
-// =================================
-
 function main() {
     try {
-        const options = cli.parse();
+        const options = CLI.parse(process.argv.slice(2));
 
         if (options.help) {
-            cli.help();
+            CLI.showHelp();
             return;
         }
 
-        cli.validate(options);
+        const configManager = new ConfigManager();
 
-        execute(options);
+        // Init config hoặc thêm project
+        if (options.action === "init") {
+            if (!require("node:fs").existsSync(configManager.configPath)) {
+                configManager.init();
+            }
 
+            if (options.target) {
+                configManager.addProject(options.target);
+                console.log(`Project "${options.target}" initialized.`);
+            } else {
+                console.log("Process config initialized.");
+            }
+
+            return;
+        }
+
+        configManager.load();
+
+        const stateManager = new StateManager();
+        const manager = new ProcessManager(
+            configManager,
+            stateManager
+        );
+
+        let result;
+
+        switch (options.action) {
+            case "start":
+                result = manager.start(options.target);
+                break;
+
+            case "stop":
+                result = manager.stop(options.target);
+                break;
+
+            case "restart":
+                result = manager.restart(options.target);
+                break;
+
+            case "status":
+                result = manager.status(options.target);
+                break;
+
+            case "logs":
+                result = manager.logs(
+                    options.target,
+                    options.lines
+                );
+
+                console.log(result.content);
+                return;
+
+            default:
+                throw new Error(`Unsupported action: ${options.action}`);
+        }
+
+        printResults(result);
     } catch (error) {
-        console.error(`\n[ERROR] ${error.message}\n`);
-
-        console.log("Use --help for available commands.");
-
+        console.error(`[ERROR] ${error.message}`);
         process.exitCode = 1;
     }
 }

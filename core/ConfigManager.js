@@ -1,233 +1,241 @@
 
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 
 class ConfigManager {
     constructor(configPath = "../process.config.json") {
         this.configPath = path.resolve(__dirname, configPath);
+        this.configDir = path.dirname(this.configPath);
+        this.config = null;
     }
 
-    // =================================
-    // INIT
-    // =================================
+    // Đọc file cấu hình
+    load() {
+        if (!fs.existsSync(this.configPath)) {
+            throw new Error(`Config file not found: ${this.configPath}`);
+        }
 
-    init(projectName) {
-        let config;
+        try {
+            const content = fs.readFileSync(this.configPath, "utf8");
+            this.config = JSON.parse(content);
+        } catch (error) {
+            throw new Error(`Cannot read config: ${error.message}`);
+        }
 
+        this.validate();
+        return this.config;
+    }
+
+    // Khởi tạo file config nếu chưa tồn tại
+    init() {
         if (fs.existsSync(this.configPath)) {
-            config = this.load();
-        } else {
-            config = {
-                version: "1.0.1",
-                projects: {}
-            };
+            throw new Error("Config file already exists.");
         }
 
-        // Chỉ khởi tạo file cấu hình
-        if (!projectName) {
-            if (!fs.existsSync(this.configPath)) {
-                this.save(config);
-                console.log("[INIT] Configuration created.");
-            } else {
-                console.log("[INIT] Configuration already exists.");
-            }
+        fs.mkdirSync(this.configDir, { recursive: true });
 
-            return config;
+        const initialConfig = {
+            version: "1.0.1",
+            projects: {}
+        };
+
+        fs.writeFileSync(
+            this.configPath,
+            JSON.stringify(initialConfig, null, 4),
+            "utf8"
+        );
+
+        this.config = initialConfig;
+        return initialConfig;
+    }
+
+    // Thêm project mới
+    addProject(projectName) {
+        if (!this.config) this.load();
+
+        if (this.config.projects[projectName]) {
+            throw new Error(`Project "${projectName}" already exists.`);
         }
 
-        if (config.projects[projectName]) {
-            console.log(`[INIT] Project "${projectName}" already exists.`);
-            return config;
-        }
-
-        config.projects[projectName] = {
+        this.config.projects[projectName] = {
             name: projectName,
             path: "./",
             instances: {}
         };
 
-        this.save(config);
-
-        console.log(`[INIT] Project "${projectName}" created.`);
-
-        return config;
+        this.save();
     }
 
-    // =================================
-    // LOAD / SAVE
-    // =================================
-
-    load() {
-        if (!fs.existsSync(this.configPath)) {
-            throw new Error("Config not found. Use --init first.");
-        }
-
-        let config;
-
-        try {
-            config = JSON.parse(
-                fs.readFileSync(this.configPath, "utf8")
-            );
-        } catch (error) {
-            throw new Error(`Invalid JSON: ${error.message}`);
-        }
-
-        this.validate(config);
-
-        return config;
-    }
-
-    save(config) {
-        this.validate(config);
-
-        fs.mkdirSync(path.dirname(this.configPath), {
-            recursive: true
-        });
-
+    // Lưu config
+    save() {
         fs.writeFileSync(
             this.configPath,
-            JSON.stringify(config, null, 4),
+            JSON.stringify(this.config, null, 4),
             "utf8"
         );
     }
 
-    // =================================
-    // VALIDATION
-    // =================================
+    // Kiểm tra cấu trúc config
+    validate() {
+        const config = this.config;
 
-    validate(config) {
-        if (!config || typeof config !== "object") {
-            throw new Error("Invalid configuration");
+        if (!config || typeof config !== "object" || Array.isArray(config)) {
+            throw new Error("Invalid config structure.");
         }
 
-        if (typeof config.version !== "string") {
-            throw new Error("Invalid config version");
-        }
-
-        if (
-            !config.projects ||
+        if (!config.projects ||
             typeof config.projects !== "object" ||
-            Array.isArray(config.projects)
-        ) {
-            throw new Error("projects must be an object");
+            Array.isArray(config.projects)) {
+            throw new Error("Config must contain a projects object.");
         }
 
-        for (const [projectId, project] of Object.entries(config.projects)) {
-            if (!project || typeof project !== "object") {
-                throw new Error(`Invalid project: ${projectId}`);
-            }
+        for (const [projectName, project] of Object.entries(config.projects)) {
+            this.validateProject(projectName, project);
+        }
+    }
 
-            if (typeof project.path !== "string") {
-                throw new Error(`Project "${projectId}" requires path`);
-            }
+    validateProject(projectName, project) {
+        if (!project || typeof project !== "object" || Array.isArray(project)) {
+            throw new Error(`Invalid project: ${projectName}`);
+        }
 
-            if (
-                !project.instances ||
+        if (typeof project.path !== "string" || !project.path.trim()) {
+            throw new Error(`Project "${projectName}" requires a valid path.`);
+        }
+
+        // Có key instances => Multi-instance
+        if (Object.hasOwn(project, "instances")) {
+            if (!project.instances ||
                 typeof project.instances !== "object" ||
-                Array.isArray(project.instances)
-            ) {
+                Array.isArray(project.instances)) {
                 throw new Error(
-                    `Project "${projectId}" requires instances object`
+                    `Project "${projectName}" has invalid instances.`
                 );
             }
 
-            for (const [instanceId, instance] of Object.entries(project.instances)) {
-                if (!instance || typeof instance !== "object") {
-                    throw new Error(`Invalid instance: ${instanceId}`);
-                }
+            for (const [instanceName, instance] of Object.entries(project.instances)) {
+                this.validateProcess(
+                    `${projectName}:${instanceName}`,
+                    instance,
+                    true
+                );
+            }
 
-                if (typeof instance.path !== "string") {
-                    throw new Error(
-                        `Instance "${instanceId}" requires path`
-                    );
-                }
+            return;
+        }
 
-                if (
-                    !Array.isArray(instance.cmd) ||
-                    instance.cmd.length === 0 ||
-                    instance.cmd.some(value => typeof value !== "string")
-                ) {
-                    throw new Error(
-                        `Instance "${instanceId}" has invalid cmd`
-                    );
-                }
+        // Không có key instances => Monolith
+        this.validateProcess(projectName, project, false);
+    }
 
-                if (
-                    !instance.env ||
-                    typeof instance.env !== "object" ||
-                    Array.isArray(instance.env)
-                ) {
-                    throw new Error(
-                        `Instance "${instanceId}" requires env object`
-                    );
-                }
+    validateProcess(processId, process, isInstance) {
+        if (!process || typeof process !== "object" || Array.isArray(process)) {
+            throw new Error(`Invalid process: ${processId}`);
+        }
 
-                if (
-                    instance.enabled !== undefined &&
-                    typeof instance.enabled !== "boolean"
-                ) {
-                    throw new Error(
-                        `Instance "${instanceId}" has invalid enabled value`
-                    );
-                }
+        if (isInstance &&
+            (typeof process.path !== "string" || !process.path.trim())) {
+            throw new Error(`Instance "${processId}" requires a valid path.`);
+        }
+
+        if (!Array.isArray(process.cmd) ||
+            process.cmd.length === 0 ||
+            process.cmd.some(item => typeof item !== "string" || !item.trim())) {
+            throw new Error(`Process "${processId}" requires a valid cmd array.`);
+        }
+
+        if (process.env === undefined) {
+            process.env = {};
+        }
+
+        if (!process.env ||
+            typeof process.env !== "object" ||
+            Array.isArray(process.env)) {
+            throw new Error(`Process "${processId}" has invalid env.`);
+        }
+
+        for (const [key, value] of Object.entries(process.env)) {
+            if (typeof value !== "string") {
+                throw new Error(
+                    `Environment variable "${key}" in "${processId}" must be a string.`
+                );
             }
         }
 
-        return true;
-    }
-
-    // =================================
-    // PROJECT
-    // =================================
-
-    getProjects() {
-        return this.load().projects;
-    }
-
-    getProject(projectName) {
-        const projects = this.getProjects();
-        const project = projects[projectName];
-
-        if (!project) {
-            throw new Error(`Project "${projectName}" not found`);
+        if (process.enabled !== undefined &&
+            typeof process.enabled !== "boolean") {
+            throw new Error(`Process "${processId}" has invalid enabled value.`);
         }
-
-        return project;
     }
 
-    // =================================
-    // INSTANCE
-    // =================================
+    // Chuẩn hóa tất cả project thành danh sách process
+    getAllProcesses() {
+        if (!this.config) this.load();
 
-    getInstance(projectName, instanceName) {
-        const project = this.getProject(projectName);
-        const instance = project.instances[instanceName];
+        const processes = [];
 
-        if (!instance) {
-            throw new Error(
-                `Instance "${instanceName}" not found in "${projectName}"`
-            );
-        }
+        for (const [projectName, project] of Object.entries(this.config.projects)) {
+            const isMultiInstance = Object.hasOwn(project, "instances");
 
-        return instance;
-    }
+            if (!isMultiInstance) {
+                processes.push({
+                    id: `${projectName}:${projectName}`,
+                    projectName,
+                    instanceName: projectName,
+                    type: "monolith",
+                    path: path.resolve(this.configDir, project.path),
+                    cmd: project.cmd,
+                    env: project.env || {},
+                    enabled: project.enabled !== false
+                });
 
-    findInstances(instanceName) {
-        const projects = this.getProjects();
-        const matches = [];
+                continue;
+            }
 
-        for (const [projectName, project] of Object.entries(projects)) {
-            if (project.instances[instanceName]) {
-                matches.push({
+            for (const [instanceName, instance] of Object.entries(project.instances)) {
+                processes.push({
+                    id: `${projectName}:${instanceName}`,
                     projectName,
                     instanceName,
-                    project,
-                    instance: project.instances[instanceName]
+                    type: "instance",
+                    path: path.resolve(
+                        this.configDir,
+                        project.path,
+                        instance.path
+                    ),
+                    cmd: instance.cmd,
+                    env: instance.env || {},
+                    enabled: instance.enabled !== false
                 });
             }
         }
 
-        return matches;
+        return processes;
+    }
+
+    // Tìm process theo Process ID
+    getProcess(processId) {
+        const process = this.getAllProcesses()
+            .find(item => item.id === processId);
+
+        if (!process) {
+            throw new Error(`Process "${processId}" not found.`);
+        }
+
+        return process;
+    }
+
+    // Tìm tất cả process thuộc project
+    getProjectProcesses(projectName) {
+        const processes = this.getAllProcesses()
+            .filter(item => item.projectName === projectName);
+
+        if (processes.length === 0 &&
+            !this.config.projects[projectName]) {
+            throw new Error(`Project "${projectName}" not found.`);
+        }
+
+        return processes;
     }
 }
 
