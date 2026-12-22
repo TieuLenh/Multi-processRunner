@@ -1,2 +1,8 @@
-node_modules
-logs
+node_modules/
+
+runtime/processes.json
+runtime/processes.json.tmp
+
+runtime/launchers/
+
+runtime/logs/

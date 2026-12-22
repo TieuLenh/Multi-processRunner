@@ -1,13 +1,17 @@
 {
-  "name": "project-manager",
-  "version": "1.0.0",
-  "description": "",
-  "main": "runner.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs"
+    "name": "multi-project-process-manager",
+    "version": "1.0.1",
+    "description": "Multi-project and multi-process manager for microservices and distributed systems",
+    "main": "runner.js",
+    "scripts": {
+        "help": "node runner.js --help",
+        "init": "node runner.js --init",
+        "start": "node runner.js --start",
+        "stop": "node runner.js --stop",
+        "restart": "node runner.js --restart",
+        "status": "node runner.js --status"
+    },
+    "engines": {
+        "node": ">=18.0.0"
+    }
 }

@@ -1,187 +1,180 @@
 
-const {
-    execFileSync
-} = require("child_process");
-
 const fs = require("fs");
 const path = require("path");
+const { execFileSync } = require("child_process");
+
+const StateManager = require("./StateManager");
+const LogManager = require("./LogManager");
 
 class ProcessManager {
-    constructor(instances) {
-        this.instances = instances;
+    constructor(configManager) {
+        this.configManager = configManager;
 
-        this.logDir = path.resolve("./logs");
-        this.pidFile = path.join(this.logDir, ".pids.json");
+        const runtimeDir = path.resolve(__dirname, "../runtime");
 
-        fs.mkdirSync(this.logDir, { recursive: true });
-
-        // Đọc PID đã lưu từ lần chạy trước
-        this.processes = this.loadPids();
-    }
-
-    // ==============================
-    // PID MANAGEMENT
-    // ==============================
-
-    loadPids() {
-        try {
-            if (!fs.existsSync(this.pidFile)) {
-                return {};
-            }
-
-            return JSON.parse(
-                fs.readFileSync(this.pidFile, "utf8")
-            );
-        } catch {
-            return {};
-        }
-    }
-
-    savePids() {
-        fs.writeFileSync(
-            this.pidFile,
-            JSON.stringify(this.processes, null, 4)
+        this.stateManager = new StateManager(
+            path.join(runtimeDir, "processes.json")
         );
-    }
 
-    // ==============================
-    // VALIDATION
-    // ==============================
+        this.logManager = new LogManager(
+            path.join(runtimeDir, "logs")
+        );
 
-    getInstance(name) {
-        const instance = this.instances[name];
+        this.launcherDir = path.join(runtimeDir, "launchers");
 
-        if (!instance) {
-            throw new Error(`Instance "${name}" not found`);
-        }
+        fs.mkdirSync(this.launcherDir, {
+            recursive: true
+        });
 
-        if (!fs.existsSync(instance.folderPath)) {
+        if (process.platform !== "win32") {
             throw new Error(
-                `Folder not found: ${instance.folderPath}`
+                "This ProcessManager implementation requires Windows."
             );
-        }
-
-        return instance;
-    }
-
-    // ==============================
-    // STATUS
-    // ==============================
-
-    isRunning(pid) {
-        if (!pid) return false;
-
-        try {
-            const result = execFileSync(
-                "powershell.exe",
-                [
-                    "-NoProfile",
-                    "-Command",
-                    `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { 'running' } else { 'stopped' }`
-                ],
-                { encoding: "utf8" }
-            );
-
-            return result.trim() === "running";
-
-        } catch {
-            return false;
         }
     }
 
-    status(name) {
-        const names = name
-            ? [name]
-            : Object.keys(this.instances);
+    // =================================
+    // HELPERS
+    // =================================
 
-        const result = {};
+    getKey(projectName, instanceName) {
+        return `${projectName}:${instanceName}`;
+    }
 
-        for (const currentName of names) {
-            this.getInstance(currentName);
+    quotePS(value) {
+        return `'${String(value).replace(/'/g, "''")}'`;
+    }
 
-            const pid = this.processes[currentName];
+    resolveTargets(projectName, instanceName) {
+        const projects = this.configManager.getProjects();
+        const targets = [];
 
-            const running = this.isRunning(pid);
+        if (projectName) {
+            const project = projects[projectName];
 
-            result[currentName] = {
-                status: running ? "running" : "stopped",
-                pid: running ? pid : null
-            };
-
-            // Xóa PID cũ nếu tiến trình đã kết thúc
-            if (!running && pid) {
-                delete this.processes[currentName];
+            if (!project) {
+                throw new Error(`Project "${projectName}" not found`);
             }
-        }
 
-        this.savePids();
+            if (instanceName) {
+                const instance = project.instances[instanceName];
 
-        return result;
-    }
-
-    // ==============================
-    // START
-    // ==============================
-
-    start(name) {
-        const instance = this.getInstance(name);
-
-        // Không khởi chạy trùng instance
-        if (this.isRunning(this.processes[name])) {
-            console.log(`[${name}] Already running`);
-            return this.processes[name];
-        }
-
-        const logPath = path.join(
-            this.logDir,
-            `${name}.log`
-        );
-
-        // Xây dựng PowerShell script
-        const envScript = Object.entries(instance.env)
-            .map(([key, value]) => {
-                if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-                    throw new Error(`Invalid env key: ${key}`);
+                if (!instance) {
+                    throw new Error(
+                        `Instance "${instanceName}" not found in "${projectName}"`
+                    );
                 }
 
-                return `$env:${key} = '${String(value).replace(/'/g, "''")}'`;
-            })
-            .join("\n");
+                targets.push({
+                    projectName,
+                    project,
+                    instanceName,
+                    instance
+                });
+            } else {
+                for (const [name, instance] of Object.entries(project.instances)) {
+                    targets.push({
+                        projectName,
+                        project,
+                        instanceName: name,
+                        instance
+                    });
+                }
+            }
 
-        const quotePS = value =>
-            `'${String(value).replace(/'/g, "''")}'`;
+            return targets;
+        }
 
-        const command = instance.cmd
-            .map(quotePS)
-            .join(" ");
+        // Không có project và instance:
+        // Chọn toàn bộ instance của toàn bộ project
+        if (!instanceName) {
+            for (const [name, project] of Object.entries(projects)) {
+                for (const [id, instance] of Object.entries(project.instances)) {
+                    targets.push({
+                        projectName: name,
+                        project,
+                        instanceName: id,
+                        instance
+                    });
+                }
+            }
 
-        const script = `
-            $Host.UI.RawUI.WindowTitle = '${name}'
+            return targets;
+        }
 
-            Set-Location -LiteralPath '${instance.folderPath.replace(/'/g, "''")}'
+        // Tìm instance trên toàn bộ project
+        for (const [name, project] of Object.entries(projects)) {
+            const instance = project.instances[instanceName];
 
-            ${envScript}
+            if (instance) {
+                targets.push({
+                    projectName: name,
+                    project,
+                    instanceName,
+                    instance
+                });
+            }
+        }
 
-            Write-Host "Starting ${name}..." -ForegroundColor Green
+        if (targets.length === 0) {
+            throw new Error(`Instance "${instanceName}" not found`);
+        }
 
-            & ${command} 2>&1 |
-                Tee-Object -FilePath '${logPath.replace(/'/g, "''")}' -Append
-        `;
+        if (targets.length > 1) {
+            throw new Error(
+                `Instance "${instanceName}" exists in multiple projects. Use --project.`
+            );
+        }
 
-        // PowerShell EncodedCommand sử dụng UTF-16LE
-        const encodedScript = Buffer
-            .from(script, "utf16le")
-            .toString("base64");
+        return targets;
+    }
 
-        // Mở một cửa sổ PowerShell độc lập
-        const launchScript = `
-            $p = Start-Process `
-            + `-FilePath 'powershell.exe' `
-            // + `-ArgumentList @('-NoLogo', '-NoExit', '-EncodedCommand', '${encodedScript}') ` // only 1 in 2 ArgumentList can be used
-            + `-ArgumentList @('-NoLogo', '-EncodedCommand', '${encodedScript}') `
-            + `-PassThru; `
-            + `[Console]::WriteLine($p.Id)
-        `;
+    getFolderPath(project, instance) {
+        return path.resolve(project.path, instance.path);
+    }
+
+    validateTarget(target) {
+        const folderPath = this.getFolderPath(
+            target.project,
+            target.instance
+        );
+
+        if (!fs.existsSync(folderPath)) {
+            throw new Error(`Directory not found: ${folderPath}`);
+        }
+
+        if (!fs.statSync(folderPath).isDirectory()) {
+            throw new Error(`Not a directory: ${folderPath}`);
+        }
+
+        if (
+            !Array.isArray(target.instance.cmd) ||
+            target.instance.cmd.length === 0
+        ) {
+            throw new Error("Invalid command configuration");
+        }
+
+        for (const [key, value] of Object.entries(target.instance.env || {})) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+                throw new Error(`Invalid environment variable: ${key}`);
+            }
+
+            if (value === null || typeof value === "object") {
+                throw new Error(`Invalid environment value: ${key}`);
+            }
+        }
+
+        return folderPath;
+    }
+
+    // =================================
+    // PROCESS STATUS
+    // =================================
+
+    isRunning(record) {
+        if (!record || !Number.isInteger(record.pid)) {
+            return false;
+        }
 
         try {
             const output = execFileSync(
@@ -189,158 +182,366 @@ class ProcessManager {
                 [
                     "-NoProfile",
                     "-Command",
-                    launchScript
+                    `$p = Get-Process -Id ${record.pid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`
                 ],
-                { encoding: "utf8" }
+                {
+                    encoding: "utf8",
+                    stdio: ["ignore", "pipe", "ignore"]
+                }
+            ).trim();
+
+            if (!output) return false;
+
+            // So sánh thời điểm khởi chạy để tránh nhầm PID
+            // đã được Windows tái sử dụng cho process khác.
+            const currentStart = new Date(output).getTime();
+            const savedStart = new Date(record.startedAt).getTime();
+
+            return (
+                Number.isFinite(currentStart) &&
+                Number.isFinite(savedStart) &&
+                Math.abs(currentStart - savedStart) < 2000
             );
 
-            const pid = Number(output.trim());
+        } catch {
+            return false;
+        }
+    }
 
-            if (!Number.isInteger(pid) || pid <= 0) {
-                throw new Error("Cannot retrieve process PID");
+    getStatus(target) {
+        const key = this.getKey(
+            target.projectName,
+            target.instanceName
+        );
+
+        const record = this.stateManager.get(key);
+
+        const running = this.isRunning(record);
+
+        if (!running && record) {
+            this.stateManager.delete(key);
+        }
+
+        return {
+            project: target.projectName,
+            instance: target.instanceName,
+            status: running ? "running" : "stopped",
+            pid: running ? record.pid : null
+        };
+    }
+
+    status(projectName, instanceName) {
+        const targets = this.resolveTargets(
+            projectName,
+            instanceName
+        );
+
+        return targets.map(target => this.getStatus(target));
+    }
+
+    // =================================
+    // BUILD POWERSHELL LAUNCHER
+    // =================================
+
+    createLauncher(target) {
+        const { projectName, project, instanceName, instance } = target;
+
+        const folderPath = this.validateTarget(target);
+
+        const key = this.getKey(projectName, instanceName);
+
+        const launcherPath = path.join(
+            this.launcherDir,
+            `${Buffer.from(key).toString("hex")}.ps1`
+        );
+
+        const logPath = this.logManager.getLogPath(
+            projectName,
+            instanceName
+        );
+
+        const envScript = Object.entries(instance.env || {})
+            .map(([key, value]) => {
+                return `$env:${key} = ${this.quotePS(value)}`;
+            })
+            .join("\r\n");
+
+        const command = instance.cmd
+            .map(value => this.quotePS(value))
+            .join(" ");
+
+        const script = [
+            `$Host.UI.RawUI.WindowTitle = ${this.quotePS(key)}`,
+            `Set-Location -LiteralPath ${this.quotePS(folderPath)}`,
+            envScript,
+            `Write-Host ${this.quotePS("Starting " + key)} -ForegroundColor Green`,
+            `& ${command} 2>&1 | Tee-Object -FilePath ${this.quotePS(logPath)} -Append`,
+            "exit $LASTEXITCODE"
+        ].filter(Boolean).join("\r\n");
+
+        fs.writeFileSync(launcherPath, script, "utf8");
+
+        return launcherPath;
+    }
+
+    // =================================
+    // START
+    // =================================
+
+    startOne(target) {
+        const {
+            projectName,
+            instanceName,
+            instance
+        } = target;
+
+        const key = this.getKey(projectName, instanceName);
+
+        if (instance.enabled === false) {
+            return {
+                project: projectName,
+                instance: instanceName,
+                success: false,
+                message: "Instance disabled"
+            };
+        }
+
+        const oldRecord = this.stateManager.get(key);
+
+        if (this.isRunning(oldRecord)) {
+            return {
+                project: projectName,
+                instance: instanceName,
+                success: true,
+                status: "already-running",
+                pid: oldRecord.pid
+            };
+        }
+
+        // Xóa state cũ nếu process đã chết
+        if (oldRecord) {
+            this.stateManager.delete(key);
+        }
+
+        const launcherPath = this.createLauncher(target);
+
+        const psQuote = value => this.quotePS(value);
+
+        const argumentList = [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            launcherPath
+        ].map(psQuote).join(" ");
+
+        const command = [
+            `$p = Start-Process`,
+            `-FilePath 'powershell.exe'`,
+            `-ArgumentList ${psQuote(argumentList)}`,
+            "-PassThru",
+            ";",
+            `Write-Output ($p.Id.ToString() + '|' + $p.StartTime.ToUniversalTime().ToString('o'))`
+        ].join(" ");
+
+        try {
+            const output = execFileSync(
+                "powershell.exe",
+                ["-NoProfile", "-Command", command],
+                {
+                    encoding: "utf8",
+                    windowsHide: true
+                }
+            ).trim();
+
+            const separator = output.indexOf("|");
+
+            if (separator < 1) {
+                throw new Error(`Invalid process response: ${output}`);
             }
 
-            this.processes[name] = pid;
-            this.savePids();
+            const pid = Number(output.slice(0, separator));
+            const startedAt = output.slice(separator + 1);
 
-            console.log(`[${name}] Started. PID: ${pid}`);
+            if (
+                !Number.isInteger(pid) ||
+                pid <= 0 ||
+                !Number.isFinite(new Date(startedAt).getTime())
+            ) {
+                throw new Error("Invalid process information");
+            }
 
-            return pid;
+            this.stateManager.set(key, {
+                project: projectName,
+                instance: instanceName,
+                pid,
+                startedAt,
+                status: "running"
+            });
+
+            console.log(`[START] ${key} | PID: ${pid}`);
+
+            return {
+                project: projectName,
+                instance: instanceName,
+                success: true,
+                status: "started",
+                pid
+            };
 
         } catch (error) {
-            console.error(`[${name}] Start failed:`, error.message);
+            console.error(`[START] ${key}: ${error.message}`);
             throw error;
         }
     }
 
-    // ==============================
+    start(projectName, instanceName) {
+        const targets = this.resolveTargets(
+            projectName,
+            instanceName
+        );
+
+        return this.runBatch(targets, target => this.startOne(target));
+    }
+
+    // =================================
     // STOP
-    // ==============================
+    // =================================
 
-    stop(name) {
-        this.getInstance(name);
+    stopOne(target) {
+        const key = this.getKey(
+            target.projectName,
+            target.instanceName
+        );
 
-        const pid = this.processes[name];
+        const record = this.stateManager.get(key);
 
-        if (!this.isRunning(pid)) {
-            console.log(`[${name}] Already stopped`);
+        if (!this.isRunning(record)) {
+            if (record) this.stateManager.delete(key);
 
-            delete this.processes[name];
-            this.savePids();
-
-            return false;
+            return {
+                project: target.projectName,
+                instance: target.instanceName,
+                success: true,
+                status: "already-stopped"
+            };
         }
 
         try {
-            // Dừng cả process tree
             execFileSync(
                 "taskkill.exe",
                 [
                     "/PID",
-                    String(pid),
+                    String(record.pid),
                     "/T",
                     "/F"
                 ],
-                { stdio: "ignore" }
+                {
+                    stdio: "ignore"
+                }
             );
 
-            console.log(`[${name}] Stopped`);
+            this.stateManager.delete(key);
 
-            delete this.processes[name];
-            this.savePids();
+            console.log(`[STOP] ${key}`);
 
-            return true;
+            return {
+                project: target.projectName,
+                instance: target.instanceName,
+                success: true,
+                status: "stopped"
+            };
 
         } catch (error) {
-            console.error(`[${name}] Stop failed:`, error.message);
+            // Chỉ xóa state nếu process thực sự đã dừng
+            if (!this.isRunning(record)) {
+                this.stateManager.delete(key);
+            }
+
             throw error;
         }
     }
 
-    // ==============================
-    // RESTART
-    // ==============================
-
-    restart(name) {
-        console.log(`[${name}] Restarting...`);
-
-        if (this.isRunning(this.processes[name])) {
-            this.stop(name);
-        }
-
-        return this.start(name);
-    }
-
-    // ==============================
-    // LOGS
-    // ==============================
-
-    logs(name, lines = 30) {
-        this.getInstance(name);
-
-        const logPath = path.join(
-            this.logDir,
-            `${name}.log`
+    stop(projectName, instanceName) {
+        const targets = this.resolveTargets(
+            projectName,
+            instanceName
         );
 
-        if (!fs.existsSync(logPath)) {
-            console.log(`[${name}] No logs found`);
-            return "";
-        }
-
-        const content = fs.readFileSync(logPath, "utf8");
-
-        const result = content
-            .split(/\r?\n/)
-            .slice(-lines)
-            .join("\n");
-
-        console.log(result);
-
-        return result;
+        return this.runBatch(targets, target => this.stopOne(target));
     }
 
-    // ==============================
-    // BATCH OPERATIONS
-    // ==============================
+    // =================================
+    // RESTART
+    // =================================
 
-    startAll() {
-        const result = {};
+    restartOne(target) {
+        const stopped = this.stopOne(target);
 
-        for (const name of Object.keys(this.instances)) {
+        if (!stopped.success) {
+            return stopped;
+        }
+
+        return this.startOne(target);
+    }
+
+    restart(projectName, instanceName) {
+        const targets = this.resolveTargets(
+            projectName,
+            instanceName
+        );
+
+        return this.runBatch(targets, target => this.restartOne(target));
+    }
+
+    // =================================
+    // LOGS
+    // =================================
+
+    logs(projectName, instanceName, lines = 30) {
+        const targets = this.resolveTargets(
+            projectName,
+            instanceName
+        );
+
+        if (targets.length !== 1) {
+            throw new Error("Logs requires exactly one instance");
+        }
+
+        const target = targets[0];
+
+        return this.logManager.read(
+            target.projectName,
+            target.instanceName,
+            lines
+        );
+    }
+
+    // =================================
+    // BATCH EXECUTION
+    // =================================
+
+    runBatch(targets, callback) {
+        const results = [];
+
+        for (const target of targets) {
             try {
-                result[name] = {
-                    success: true,
-                    pid: this.start(name)
-                };
+                results.push(callback(target));
             } catch (error) {
-                result[name] = {
+                results.push({
+                    project: target.projectName,
+                    instance: target.instanceName,
                     success: false,
                     error: error.message
-                };
+                });
+
+                console.error(
+                    `[ERROR] ${target.projectName}/${target.instanceName}: ${error.message}`
+                );
             }
         }
 
-        return result;
-    }
-
-    stopAll() {
-        const result = {};
-
-        for (const name of Object.keys(this.instances)) {
-            try {
-                result[name] = {
-                    success: this.stop(name)
-                };
-            } catch (error) {
-                result[name] = {
-                    success: false,
-                    error: error.message
-                };
-            }
-        }
-
-        return result;
+        return results;
     }
 }
 
