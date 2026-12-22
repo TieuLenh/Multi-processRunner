@@ -14,6 +14,7 @@ function printResults(results) {
 }
 
 function main() {
+    process.removeAllListeners("warning"); // Ẩn warning của NodeJS - hide warning of NodeJS
     try {
         const options = CLI.parse(process.argv.slice(2));
 
