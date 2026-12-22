@@ -35,7 +35,7 @@ class ConfigManager {
         fs.mkdirSync(this.configDir, { recursive: true });
 
         const initialConfig = {
-            version: "1.0.1",
+            version: "v2.1.3",
             projects: {}
         };
 
@@ -60,6 +60,8 @@ class ConfigManager {
         this.config.projects[projectName] = {
             name: projectName,
             path: "./",
+            cmd: [],
+            env: {},
             instances: {}
         };
 

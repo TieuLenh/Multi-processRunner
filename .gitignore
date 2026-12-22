@@ -6,3 +6,5 @@ runtime/processes.json.tmp
 runtime/launchers/
 
 runtime/logs/
+
+process.config.json
