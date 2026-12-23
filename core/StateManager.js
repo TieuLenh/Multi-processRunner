@@ -1,4 +1,3 @@
-
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -7,6 +6,7 @@ class StateManager {
         this.statePath = path.resolve(__dirname, statePath);
         this.stateDir = path.dirname(this.statePath);
         this.state = {};
+
         this.load();
     }
 
@@ -20,17 +20,28 @@ class StateManager {
         }
 
         try {
-            const content = fs.readFileSync(this.statePath, "utf8");
-            this.state = JSON.parse(content);
+            const content = fs.readFileSync(
+                this.statePath,
+                "utf8"
+            );
 
-            if (!this.state || typeof this.state !== "object" ||
-                Array.isArray(this.state)) {
+            const parsed = JSON.parse(content);
+
+            if (
+                !parsed ||
+                typeof parsed !== "object" ||
+                Array.isArray(parsed)
+            ) {
                 throw new Error("Invalid state structure.");
             }
 
+            this.state = parsed;
+
             return this.state;
         } catch (error) {
-            throw new Error(`Cannot load process state: ${error.message}`);
+            throw new Error(
+                `Cannot load process state: ${error.message}`
+            );
         }
     }
 
@@ -39,13 +50,23 @@ class StateManager {
 
         const tempPath = `${this.statePath}.${process.pid}.tmp`;
 
-        fs.writeFileSync(
-            tempPath,
-            JSON.stringify(this.state, null, 4),
-            "utf8"
-        );
+        try {
+            fs.writeFileSync(
+                tempPath,
+                JSON.stringify(this.state, null, 4),
+                "utf8"
+            );
 
-        fs.renameSync(tempPath, this.statePath);
+            fs.renameSync(tempPath, this.statePath);
+        } catch (error) {
+            if (fs.existsSync(tempPath)) {
+                fs.unlinkSync(tempPath);
+            }
+
+            throw new Error(
+                `Cannot save process state: ${error.message}`
+            );
+        }
     }
 
     get(processId) {
@@ -53,12 +74,22 @@ class StateManager {
     }
 
     set(processId, data) {
+        if (!processId || typeof processId !== "string") {
+            throw new Error("Invalid process ID.");
+        }
+
+        if (!data || typeof data !== "object") {
+            throw new Error("Invalid process state.");
+        }
+
         this.state[processId] = {
             ...data,
             updatedAt: new Date().toISOString()
         };
 
         this.save();
+
+        return this.state[processId];
     }
 
     remove(processId) {
@@ -67,6 +98,7 @@ class StateManager {
         }
 
         delete this.state[processId];
+
         this.save();
 
         return true;

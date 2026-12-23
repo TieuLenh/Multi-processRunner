@@ -1,4 +1,3 @@
-
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
@@ -8,45 +7,37 @@ class ProcessManager {
         this.configManager = configManager;
         this.stateManager = stateManager;
 
-        this.logDir = path.resolve(
+        const runtimeDir = path.resolve(
             path.dirname(configManager.configPath),
-            "runtime",
-            "logs"
+            "runtime"
         );
+
+        this.logDir = path.join(runtimeDir, "logs");
+        this.launcherDir = path.join(runtimeDir, "launchers");
 
         fs.mkdirSync(this.logDir, { recursive: true });
-
-        this.launcherDir = path.resolve(
-            path.dirname(configManager.configPath),
-            "runtime",
-            "launchers"
-        );
-
         fs.mkdirSync(this.launcherDir, { recursive: true });
     }
 
-    // Khởi chạy process trong terminal Windows riêng
-    startVisibleWindows(processInfo, logPath) {
-        if (process.platform !== "win32") {
-            throw new Error(
-                "Visible terminal mode currently supports Windows only."
-            );
-        }
+    // Escape chuỗi để đưa vào literal string của PowerShell.
+    escapePowerShell(value) {
+        return `'${String(value).replace(/'/g, "''")}'`;
+    }
 
-        const launcherName = Buffer.from(processInfo.id).toString("hex") + ".ps1";
-
+    // Tạo launcher PowerShell cho một process.
+    createWindowsLauncher(processInfo, logPath) {
         const launcherPath = path.join(
             this.launcherDir,
-            launcherName
+            `${Buffer.from(processInfo.id).toString("hex")}.ps1`
         );
 
-        // Đóng gói thông tin process để truyền an toàn sang PowerShell
         const config = {
+            id: processInfo.id,
             title: processInfo.instanceName,
             cwd: processInfo.path,
             command: processInfo.cmd[0],
             args: processInfo.cmd.slice(1),
-            env: processInfo.env,
+            env: processInfo.env || {},
             logPath
         };
 
@@ -54,8 +45,10 @@ class ProcessManager {
             .from(JSON.stringify(config), "utf8")
             .toString("base64");
 
-        // Script thực thi bên trong terminal riêng
-        const launcherScript = `
+        const script = `
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
 $config = [System.Text.Encoding]::UTF8.GetString(
     [System.Convert]::FromBase64String('${configBase64}')
 ) | ConvertFrom-Json
@@ -64,20 +57,24 @@ $Host.UI.RawUI.WindowTitle = $config.title
 
 Set-Location -LiteralPath $config.cwd
 
-foreach ($key in $config.env.PSObject.Properties.Name) {
+foreach ($entry in $config.env.PSObject.Properties) {
     [Environment]::SetEnvironmentVariable(
-        $key,
-        [string]$config.env.$key,
+        $entry.Name,
+        [string]$entry.Value,
         "Process"
     )
 }
 
 $exitCode = 0
-
-Start-Transcript -LiteralPath $config.logPath -Append | Out-Null
+$transcriptStarted = $false
 
 try {
-    & $config.command @($config.args)
+    Start-Transcript -LiteralPath $config.logPath -Append | Out-Null
+    $transcriptStarted = $true
+
+    $arguments = @($config.args)
+
+    & $config.command @arguments
 
     if ($null -ne $LASTEXITCODE) {
         $exitCode = $LASTEXITCODE
@@ -88,35 +85,56 @@ catch {
     $exitCode = 1
 }
 finally {
-    Stop-Transcript | Out-Null
+    if ($transcriptStarted) {
+        Stop-Transcript | Out-Null
+    }
 }
 
 exit $exitCode
 `;
 
-        fs.writeFileSync(
-            launcherPath,
-            launcherScript,
-            "utf8"
+        fs.writeFileSync(launcherPath, script, "utf8");
+
+        return launcherPath;
+    }
+
+    // Khởi chạy launcher trên Windows và lấy PID của tiến trình giám sát.
+    startWindows(processInfo, logPath) {
+        const launcherPath = this.createWindowsLauncher(
+            processInfo,
+            logPath
         );
 
-        // Escape chuỗi theo cú pháp PowerShell
-        const escapePowerShell = value => `'${String(value).replace(/'/g, "''")}'`;
+        const escape = value =>
+            String(value).replace(/"/g, '\\"');
 
-        // Script khởi chạy terminal và lấy PID thực tế
-        const powershellScript = `
-$ProgressPreference = 'SilentlyContinue'
-$ErrorActionPreference = 'Stop'
+        const argumentLine = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy Bypass",
+            "-File",
+            `"${escape(launcherPath)}"`
+        ].join(" ");
 
-$launcher = ${escapePowerShell(launcherPath)}
-$argumentLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '"'
+        const hiddenOption = processInfo.hidden !== false
+            ? "-WindowStyle Hidden"
+            : "";
+
+        const starterScript = `
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
+$argumentLine = ${this.escapePowerShell(argumentLine)}
 
 $startParams = @{
-    FilePath = 'powershell.exe'
+    FilePath = "powershell.exe"
     ArgumentList = $argumentLine
-    WorkingDirectory = ${escapePowerShell(processInfo.path)}
+    WorkingDirectory = ${this.escapePowerShell(processInfo.path)}
     PassThru = $true
 }
+
+${hiddenOption ? `$startParams.WindowStyle = "Hidden"` : ""}
 
 $child = Start-Process @startParams
 
@@ -124,12 +142,13 @@ $child = Start-Process @startParams
 `;
 
         const encodedScript = Buffer
-            .from(powershellScript, "utf16le")
+            .from(starterScript, "utf16le")
             .toString("base64");
 
         const output = execFileSync(
             "powershell.exe",
             [
+                "-NoLogo",
                 "-NoProfile",
                 "-NonInteractive",
                 "-EncodedCommand",
@@ -137,52 +156,70 @@ $child = Start-Process @startParams
             ],
             {
                 encoding: "utf8",
-                windowsHide: processInfo.hidden !== false,
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "pipe"]
             }
         );
 
-        const pid = Number(output.trim());
+        const lines = output
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .filter(Boolean);
+
+        const pid = Number(lines[lines.length - 1]);
 
         if (!Number.isInteger(pid) || pid <= 0) {
             throw new Error(
-                `Unable to obtain terminal PID for ${processInfo.id}.`
+                `Unable to obtain launcher PID: ${processInfo.id}`
             );
         }
 
         return pid;
     }
 
-    // Phân giải target thành danh sách process
+    // Phân giải target thành danh sách process.
     resolveTargets(target) {
         const processes = this.configManager.getAllProcesses();
 
-        if (!target) return processes;
+        if (!target) {
+            return processes;
+        }
 
         if (target.includes(":")) {
             const parts = target.split(":");
 
-            if (parts.length !== 2 || !parts[0] || !parts[1]) {
+            if (
+                parts.length !== 2 ||
+                !parts[0] ||
+                !parts[1]
+            ) {
                 throw new Error(`Invalid process ID: ${target}`);
             }
 
-            const process = processes.find(item => item.id === target);
+            const processInfo = processes.find(
+                item => item.id === target
+            );
 
-            if (!process) {
+            if (!processInfo) {
                 throw new Error(`Process "${target}" not found.`);
             }
 
-            return [process];
+            return [processInfo];
         }
 
-        const projectExists = this.configManager.config.projects[target];
+        const projectExists =
+            this.configManager.config.projects[target];
 
         if (!projectExists) {
             throw new Error(`Project "${target}" not found.`);
         }
 
-        return processes.filter(item => item.projectName === target);
+        return processes.filter(
+            item => item.projectName === target
+        );
     }
 
+    // Lấy đường dẫn log.
     getLogPath(processInfo) {
         const projectDir = path.join(
             this.logDir,
@@ -197,39 +234,58 @@ $child = Start-Process @startParams
         );
     }
 
+    // Kiểm tra PID có tồn tại hay không.
     isProcessAlive(pid) {
-        if (!pid || !Number.isInteger(Number(pid))) return false;
+        const processId = Number(pid);
+
+        if (
+            !Number.isInteger(processId) ||
+            processId <= 0
+        ) {
+            return false;
+        }
 
         try {
             if (process.platform === "win32") {
-                execFileSync(
-                    "tasklist",
-                    ["/FI", `PID eq ${pid}`, "/NH"],
-                    { stdio: "pipe" }
-                );
-
                 const output = execFileSync(
                     "tasklist",
-                    ["/FI", `PID eq ${pid}`, "/NH"],
-                    { encoding: "utf8", stdio: "pipe" }
+                    [
+                        "/FI",
+                        `PID eq ${processId}`,
+                        "/FO",
+                        "CSV",
+                        "/NH"
+                    ],
+                    {
+                        encoding: "utf8",
+                        windowsHide: true,
+                        stdio: ["ignore", "pipe", "ignore"]
+                    }
                 );
 
-                return output.includes(String(pid));
+                // Không dùng includes() vì có thể khớp nhầm PID.
+                const escapedPid = String(processId).replace(
+                    /[.*+?^${}()|[\]\\]/g,
+                    "\\$&"
+                );
+
+                return new RegExp(
+                    `,"${escapedPid}",`
+                ).test(output);
             }
 
-            process.kill(pid, 0);
+            process.kill(processId, 0);
             return true;
         } catch {
             return false;
         }
     }
 
+    // Đọc trạng thái: tuyệt đối không thay đổi process.json.
     getStatus(processInfo) {
         const state = this.stateManager.get(processInfo.id);
 
-        if (!state || !this.isProcessAlive(state.pid)) {
-            if (state) this.stateManager.remove(processInfo.id);
-
+        if (!state) {
             return {
                 id: processInfo.id,
                 status: "stopped",
@@ -238,15 +294,20 @@ $child = Start-Process @startParams
             };
         }
 
+        const alive = this.isProcessAlive(state.pid);
+
         return {
             id: processInfo.id,
-            status: "running",
-            pid: state.pid,
-            enabled: processInfo.enabled
+            status: alive ? "running" : "stopped",
+            pid: alive ? state.pid : null,
+            lastPid: state.pid,
+            enabled: processInfo.enabled,
+            startedAt: state.startedAt,
+            logPath: state.logPath
         };
     }
 
-    // Start một process
+    // Khởi chạy một process.
     startOne(processInfo) {
         if (!processInfo.enabled) {
             return {
@@ -276,16 +337,10 @@ $child = Start-Process @startParams
 
         let pid;
 
-        // Chế độ hiện terminal riêng
-        if (processInfo.hidden === false) {
-            pid = this.startVisibleWindows(
-                processInfo,
-                logPath
-            );
-        }
-
-        // Chế độ chạy ngầm - giữ nguyên cơ chế cũ
-        else {
+        if (process.platform === "win32") {
+            // Cả hidden và visible đều sử dụng launcher giám sát.
+            pid = this.startWindows(processInfo, logPath);
+        } else {
             const logFd = fs.openSync(logPath, "a");
 
             try {
@@ -297,10 +352,9 @@ $child = Start-Process @startParams
                         ...process.env,
                         ...processInfo.env
                     },
-                    detached: false,
+                    detached: true,
                     stdio: ["ignore", logFd, logFd],
-                    windowsHide: true,
-                    shell: process.platform === "win32"
+                    shell: false
                 });
 
                 if (!child.pid) {
@@ -308,18 +362,19 @@ $child = Start-Process @startParams
                 }
 
                 child.unref();
-
                 pid = child.pid;
             } finally {
                 fs.closeSync(logFd);
             }
         }
 
-        // Lưu PID để tiếp tục quản lý process
+        const startedAt = new Date().toISOString();
+
         this.stateManager.set(processInfo.id, {
             pid,
+            supervisorPid: pid,
             status: "starting",
-            startedAt: new Date().toISOString(),
+            startedAt,
             logPath
         });
 
@@ -330,16 +385,27 @@ $child = Start-Process @startParams
         };
     }
 
-    // Stop một process
+    // Dừng một process.
     stopOne(processInfo) {
         const state = this.stateManager.get(processInfo.id);
 
-        if (!state || !this.isProcessAlive(state.pid)) {
+        if (!state) {
+            return {
+                id: processInfo.id,
+                status: "already-stopped"
+            };
+        }
+
+        const pid = Number(state.supervisorPid || state.pid);
+
+        if (!this.isProcessAlive(pid)) {
+            // Chỉ xóa state khi người dùng chủ động gọi --stop.
             this.stateManager.remove(processInfo.id);
 
             return {
                 id: processInfo.id,
-                status: "already-stopped"
+                status: "already-stopped",
+                previousPid: pid
             };
         }
 
@@ -347,40 +413,67 @@ $child = Start-Process @startParams
             if (process.platform === "win32") {
                 execFileSync(
                     "taskkill",
-                    ["/PID", String(state.pid), "/T", "/F"],
-                    { stdio: "ignore" }
+                    [
+                        "/PID",
+                        String(pid),
+                        "/T",
+                        "/F"
+                    ],
+                    {
+                        windowsHide: true,
+                        stdio: "ignore"
+                    }
                 );
             } else {
-                process.kill(-state.pid, "SIGTERM");
+                process.kill(-pid, "SIGTERM");
+            }
+
+            if (this.isProcessAlive(pid)) {
+                throw new Error(
+                    `Process ${pid} is still alive after stop.`
+                );
             }
 
             this.stateManager.remove(processInfo.id);
 
             return {
                 id: processInfo.id,
-                status: "stopped"
+                status: "stopped",
+                pid
             };
         } catch (error) {
+            // Nếu process đã thoát trong lúc stop thì xem là đã dừng.
+            if (!this.isProcessAlive(pid)) {
+                this.stateManager.remove(processInfo.id);
+
+                return {
+                    id: processInfo.id,
+                    status: "stopped",
+                    pid
+                };
+            }
+
             throw new Error(
                 `Cannot stop ${processInfo.id}: ${error.message}`
             );
         }
     }
 
-    // Restart một process
+    // Khởi động lại một process.
     restartOne(processInfo) {
         this.stopOne(processInfo);
-
         return this.startOne(processInfo);
     }
 
-    // Chạy một thao tác trên nhiều process
+    // Thực hiện thao tác trên nhiều process.
     runBatch(processes, operation) {
         const results = [];
 
         for (const processInfo of processes) {
             try {
-                results.push(operation.call(this, processInfo));
+                results.push(
+                    operation.call(this, processInfo)
+                );
             } catch (error) {
                 results.push({
                     id: processInfo.id,
@@ -414,12 +507,14 @@ $child = Start-Process @startParams
         );
     }
 
+    // Chỉ đọc trạng thái, không xóa hoặc ghi state.
     status(target) {
-        return this.resolveTargets(target).map(processInfo =>
-            this.getStatus(processInfo)
+        return this.resolveTargets(target).map(
+            processInfo => this.getStatus(processInfo)
         );
     }
 
+    // Đọc log.
     logs(target, lines = 20) {
         const processInfo = this.resolveTargets(target)[0];
 
@@ -437,11 +532,13 @@ $child = Start-Process @startParams
         }
 
         const content = fs.readFileSync(logPath, "utf8");
-        const result = content.split(/\r?\n/).slice(-lines).join("\n");
 
         return {
             id: processInfo.id,
-            content: result
+            content: content
+                .split(/\r?\n/)
+                .slice(-lines)
+                .join("\n")
         };
     }
 }
