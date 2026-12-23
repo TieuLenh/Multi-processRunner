@@ -9,7 +9,7 @@ function printResults(results) {
         console.log(results);
         return;
     }
-
+    console.log();
     console.table(results);
 }
 

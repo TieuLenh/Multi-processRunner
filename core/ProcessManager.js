@@ -15,6 +15,141 @@ class ProcessManager {
         );
 
         fs.mkdirSync(this.logDir, { recursive: true });
+
+        this.launcherDir = path.resolve(
+            path.dirname(configManager.configPath),
+            "runtime",
+            "launchers"
+        );
+
+        fs.mkdirSync(this.launcherDir, { recursive: true });
+    }
+
+    // Khởi chạy process trong terminal Windows riêng
+    startVisibleWindows(processInfo, logPath) {
+        if (process.platform !== "win32") {
+            throw new Error(
+                "Visible terminal mode currently supports Windows only."
+            );
+        }
+
+        const launcherName = Buffer.from(processInfo.id).toString("hex") + ".ps1";
+
+        const launcherPath = path.join(
+            this.launcherDir,
+            launcherName
+        );
+
+        // Đóng gói thông tin process để truyền an toàn sang PowerShell
+        const config = {
+            title: processInfo.instanceName,
+            cwd: processInfo.path,
+            command: processInfo.cmd[0],
+            args: processInfo.cmd.slice(1),
+            env: processInfo.env,
+            logPath
+        };
+
+        const configBase64 = Buffer
+            .from(JSON.stringify(config), "utf8")
+            .toString("base64");
+
+        // Script thực thi bên trong terminal riêng
+        const launcherScript = `
+$config = [System.Text.Encoding]::UTF8.GetString(
+    [System.Convert]::FromBase64String('${configBase64}')
+) | ConvertFrom-Json
+
+$Host.UI.RawUI.WindowTitle = $config.title
+
+Set-Location -LiteralPath $config.cwd
+
+foreach ($key in $config.env.PSObject.Properties.Name) {
+    [Environment]::SetEnvironmentVariable(
+        $key,
+        [string]$config.env.$key,
+        "Process"
+    )
+}
+
+$exitCode = 0
+
+Start-Transcript -LiteralPath $config.logPath -Append | Out-Null
+
+try {
+    & $config.command @($config.args)
+
+    if ($null -ne $LASTEXITCODE) {
+        $exitCode = $LASTEXITCODE
+    }
+}
+catch {
+    Write-Error $_
+    $exitCode = 1
+}
+finally {
+    Stop-Transcript | Out-Null
+}
+
+exit $exitCode
+`;
+
+        fs.writeFileSync(
+            launcherPath,
+            launcherScript,
+            "utf8"
+        );
+
+        // Escape chuỗi theo cú pháp PowerShell
+        const escapePowerShell = value => `'${String(value).replace(/'/g, "''")}'`;
+
+        // Script khởi chạy terminal và lấy PID thực tế
+        const powershellScript = `
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+
+$launcher = ${escapePowerShell(launcherPath)}
+$argumentLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '"'
+
+$startParams = @{
+    FilePath = 'powershell.exe'
+    ArgumentList = $argumentLine
+    WorkingDirectory = ${escapePowerShell(processInfo.path)}
+    PassThru = $true
+}
+
+$child = Start-Process @startParams
+
+[Console]::Out.WriteLine($child.Id)
+`;
+
+        const encodedScript = Buffer
+            .from(powershellScript, "utf16le")
+            .toString("base64");
+
+        const output = execFileSync(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                encodedScript
+            ],
+            {
+                encoding: "utf8",
+                windowsHide: processInfo.hidden !== false,
+            }
+        );
+
+        const pid = Number(output.trim());
+
+        if (!Number.isInteger(pid) || pid <= 0) {
+            throw new Error(
+                `Unable to obtain terminal PID for ${processInfo.id}.`
+            );
+        }
+
+        return pid;
     }
 
     // Phân giải target thành danh sách process
@@ -138,44 +273,61 @@ class ProcessManager {
         }
 
         const logPath = this.getLogPath(processInfo);
-        const logFd = fs.openSync(logPath, "a");
 
-        try {
-            const [command, ...args] = processInfo.cmd;
+        let pid;
 
-            const child = spawn(command, args, {
-                cwd: processInfo.path,
-                env: {
-                    ...process.env,
-                    ...processInfo.env
-                },
-                detached: true,
-                stdio: ["ignore", logFd, logFd],
-                windowsHide: true,
-                shell: process.platform === "win32"
-            });
-
-            if (!child.pid) {
-                throw new Error("Unable to obtain process PID.");
-            }
-
-            child.unref();
-
-            this.stateManager.set(processInfo.id, {
-                pid: child.pid,
-                status: "starting",
-                startedAt: new Date().toISOString(),
+        // Chế độ hiện terminal riêng
+        if (processInfo.hidden === false) {
+            pid = this.startVisibleWindows(
+                processInfo,
                 logPath
-            });
-
-            return {
-                id: processInfo.id,
-                status: "starting",
-                pid: child.pid
-            };
-        } finally {
-            fs.closeSync(logFd);
+            );
         }
+
+        // Chế độ chạy ngầm - giữ nguyên cơ chế cũ
+        else {
+            const logFd = fs.openSync(logPath, "a");
+
+            try {
+                const [command, ...args] = processInfo.cmd;
+
+                const child = spawn(command, args, {
+                    cwd: processInfo.path,
+                    env: {
+                        ...process.env,
+                        ...processInfo.env
+                    },
+                    detached: false,
+                    stdio: ["ignore", logFd, logFd],
+                    windowsHide: true,
+                    shell: process.platform === "win32"
+                });
+
+                if (!child.pid) {
+                    throw new Error("Unable to obtain process PID.");
+                }
+
+                child.unref();
+
+                pid = child.pid;
+            } finally {
+                fs.closeSync(logFd);
+            }
+        }
+
+        // Lưu PID để tiếp tục quản lý process
+        this.stateManager.set(processInfo.id, {
+            pid,
+            status: "starting",
+            startedAt: new Date().toISOString(),
+            logPath
+        });
+
+        return {
+            id: processInfo.id,
+            status: "starting",
+            pid
+        };
     }
 
     // Stop một process

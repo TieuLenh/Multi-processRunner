@@ -168,6 +168,11 @@ class ConfigManager {
             typeof process.enabled !== "boolean") {
             throw new Error(`Process "${processId}" has invalid enabled value.`);
         }
+
+        if (process.hidden !== undefined &&
+            typeof process.hidden !== "boolean") {
+            throw new Error(`Process "${processId}" has invalid hidden value.`);
+        }
     }
 
     // Chuẩn hóa tất cả project thành danh sách process
@@ -188,7 +193,8 @@ class ConfigManager {
                     path: path.resolve(this.configDir, project.path),
                     cmd: project.cmd,
                     env: project.env || {},
-                    enabled: project.enabled !== false
+                    enabled: project.enabled !== false,
+                    hidden: project.hidden !== false
                 });
 
                 continue;
@@ -207,13 +213,15 @@ class ConfigManager {
                     ),
                     cmd: instance.cmd,
                     env: instance.env || {},
-                    enabled: instance.enabled !== false
+                    enabled: instance.enabled !== false,
+                    hidden: instance.hidden !== false
                 });
             }
         }
 
         return processes;
     }
+
 
     // Tìm process theo Process ID
     getProcess(processId) {
