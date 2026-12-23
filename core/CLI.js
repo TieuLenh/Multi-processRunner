@@ -14,6 +14,7 @@ class CLI {
             "--stop",
             "--restart",
             "--status",
+            "--version",
             "--logs"
         ];
 

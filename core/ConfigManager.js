@@ -3,8 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 class ConfigManager {
-    constructor(configPath = "../process.config.json") {
-        this.configPath = path.resolve(__dirname, configPath);
+    constructor(configPath = path.resolve(process.cwd(), "process.config.json")) {
+        this.configPath = path.resolve(configPath);
         this.configDir = path.dirname(this.configPath);
         this.config = null;
     }
@@ -27,7 +27,7 @@ class ConfigManager {
     }
 
     // Khởi tạo file config nếu chưa tồn tại
-    init() {
+    init(version) {
         if (fs.existsSync(this.configPath)) {
             throw new Error("Config file already exists.");
         }
@@ -35,7 +35,7 @@ class ConfigManager {
         fs.mkdirSync(this.configDir, { recursive: true });
 
         const initialConfig = {
-            version: "v2.1.3",
+            version: version ?? "hidden version",
             projects: {}
         };
 

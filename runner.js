@@ -3,6 +3,7 @@ const CLI = require("./core/CLI");
 const ConfigManager = require("./core/ConfigManager");
 const StateManager = require("./core/StateManager");
 const ProcessManager = require("./core/ProcessManager");
+const APP_VERSION = 'v2.3.1';
 
 function printResults(results) {
     if (!Array.isArray(results)) {
@@ -28,7 +29,7 @@ function main() {
         // Init config hoặc thêm project
         if (options.action === "init") {
             if (!require("node:fs").existsSync(configManager.configPath)) {
-                configManager.init();
+                configManager.init(APP_VERSION);
             }
 
             if (options.target) {
@@ -67,6 +68,10 @@ function main() {
             case "status":
                 result = manager.status(options.target);
                 break;
+
+            case "version":
+                console.log('version:', APP_VERSION);
+                return;
 
             case "logs":
                 result = manager.logs(

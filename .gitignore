@@ -8,3 +8,5 @@ runtime/launchers/
 runtime/logs/
 
 process.config.json
+
+dist
