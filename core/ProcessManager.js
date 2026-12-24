@@ -139,43 +139,56 @@ $child = Start-Process -FilePath 'powershell.exe' \`
     }
 
     // Phân giải target thành danh sách process.
-    resolveTargets(target) {
+    resolveTargets(targets = []) {
         const processes = this.configManager.getAllProcesses();
 
-        if (!target) return processes;
-
-        if (target.includes(":")) {
-            const parts = target.split(":");
-
-            if (
-                parts.length !== 2 ||
-                !parts[0] ||
-                !parts[1]
-            ) {
-                throw new Error(`Invalid process ID: ${target}`);
-            }
-
-            const processInfo = processes.find(
-                item => item.id === target
-            );
-
-            if (!processInfo) {
-                throw new Error(`Process "${target}" not found.`);
-            }
-
-            return [processInfo];
+        // Không truyền target: lấy toàn bộ process.
+        if (targets.length === 0) {
+            return processes;
         }
 
-        const projectExists =
-            this.configManager.config.projects[target];
+        const result = new Map();
 
-        if (!projectExists) {
-            throw new Error(`Project "${target}" not found.`);
+        for (const target of targets) {
+            let matched;
+
+            if (target.includes(":")) {
+                const parts = target.split(":");
+
+                if (
+                    parts.length !== 2 ||
+                    !parts[0] ||
+                    !parts[1]
+                ) {
+                    throw new Error(`Invalid process ID: ${target}`);
+                }
+
+                matched = processes.filter(
+                    item => item.id === target
+                );
+
+                if (matched.length === 0) {
+                    throw new Error(`Process "${target}" not found.`);
+                }
+            } else {
+                const projectExists =
+                    this.configManager.config.projects[target];
+
+                if (!projectExists) {
+                    throw new Error(`Project "${target}" not found.`);
+                }
+
+                matched = processes.filter(
+                    item => item.projectName === target
+                );
+            }
+
+            for (const processInfo of matched) {
+                result.set(processInfo.id, processInfo);
+            }
         }
 
-        return processes.filter(
-            item => item.projectName === target
-        );
+        return [...result.values()];
     }
 
     // Xác định đường dẫn log.
@@ -468,11 +481,11 @@ $child = Start-Process -FilePath 'powershell.exe' \`
     }
 
     // Đọc những dòng log cuối cùng.
-    logs(target, lines = 20) {
-        const processInfo = this.resolveTargets(target)[0];
+    logs(targets, lines = 20) {
+        const processInfo = this.resolveTargets(targets)[0];
 
         if (!processInfo) {
-            throw new Error(`Process "${target}" not found.`);
+            throw new Error(`Process "${targets}" not found.`);
         }
 
         const logPath = this.getLogPath(processInfo);

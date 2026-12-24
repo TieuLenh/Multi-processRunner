@@ -3,7 +3,7 @@ const CLI = require("./core/CLI");
 const ConfigManager = require("./core/ConfigManager");
 const StateManager = require("./core/StateManager");
 const ProcessManager = require("./core/ProcessManager");
-const APP_VERSION = 'v2.3.1';
+const APP_VERSION = 'v2.3.2';
 
 function printResults(results) {
     if (!Array.isArray(results)) {
@@ -54,19 +54,19 @@ function main() {
 
         switch (options.action) {
             case "start":
-                result = manager.start(options.target);
+                result = manager.start(options.targets);
                 break;
 
             case "stop":
-                result = manager.stop(options.target);
+                result = manager.stop(options.targets);
                 break;
 
             case "restart":
-                result = manager.restart(options.target);
+                result = manager.restart(options.targets);
                 break;
 
             case "status":
-                result = manager.status(options.target);
+                result = manager.status(options.targets);
                 break;
 
             case "version":
@@ -75,7 +75,7 @@ function main() {
 
             case "logs":
                 result = manager.logs(
-                    options.target,
+                    options.targets,
                     options.lines
                 );
 

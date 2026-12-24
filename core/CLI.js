@@ -3,7 +3,7 @@ class CLI {
     static parse(argv) {
         const options = {
             action: null,
-            target: null,
+            targets: [],
             lines: 20,
             help: false
         };
@@ -45,13 +45,11 @@ class CLI {
                 seen.add(arg);
                 options.action = arg.slice(2);
 
-                const next = argv[i + 1];
-
-                // --init, --start, --stop, --restart,
-                // --status, --logs có thể nhận target
-                if (next && !next.startsWith("--")) {
-                    options.target = next;
-                    i++;
+                while (
+                    i + 1 < argv.length &&
+                    !argv[i + 1].startsWith("--")
+                ) {
+                    options.targets.push(argv[++i]);
                 }
 
                 continue;
@@ -83,7 +81,7 @@ class CLI {
         }
 
         if (options.help) {
-            if (options.action || options.target || seen.has("--lines")) {
+            if (options.action || options.targets.length || seen.has("--lines")) {
                 throw new Error("--help cannot be combined with other options.");
             }
 
@@ -94,8 +92,8 @@ class CLI {
             throw new Error("Missing action. Use --help for instructions.");
         }
 
-        if (options.action === "logs" && !options.target) {
-            throw new Error("--logs requires a process target.");
+        if (options.action === "logs" && options.targets.length !== 1) {
+            throw new Error("--logs requires exactly one process target.");
         }
 
         if (options.action !== "logs" && seen.has("--lines")) {
