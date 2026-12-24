@@ -10,3 +10,5 @@ runtime/logs/
 process.config.json
 
 dist
+
+README.md
