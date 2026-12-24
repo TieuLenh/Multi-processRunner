@@ -1,9 +1,8 @@
-
 const CLI = require("./core/CLI");
 const ConfigManager = require("./core/ConfigManager");
 const StateManager = require("./core/StateManager");
 const ProcessManager = require("./core/ProcessManager");
-const APP_VERSION = 'v2.3.2';
+const APP_VERSION = 'v2.3.4';
 
 function printResults(results) {
     if (!Array.isArray(results)) {
