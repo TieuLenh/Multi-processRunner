@@ -33,10 +33,10 @@ function main() {
             }
 
             if (options.targets?.length > 0) {
-                targets.forEach(targ => {
-                    configManager.addProject(targ);
+                options.targets.forEach(target => {
+                    configManager.addProject(target);
+                    console.log(`Project "${target}" initialized.`);
                 });
-                console.log(`Project "${options.targets}" initialized.`);
             } else {
                 console.log("Process config initialized.");
             }
