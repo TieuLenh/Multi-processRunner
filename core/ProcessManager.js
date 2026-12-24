@@ -509,6 +509,77 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             content: result
         };
     }
+
+    followLogs(targets, lines = 20) {
+        const matched = this.resolveTargets(targets);
+
+        if (matched.length !== 1) {
+            throw new Error("--logs requires exactly one process target.");
+        }
+
+        const processInfo = matched[0];
+        const logPath = this.getLogPath(processInfo);
+
+        console.log(`Following logs: \x1b[34m${processInfo.id}\x1b[0m`);
+        console.log("\x1b[33mPress Ctrl+C to stop.\x1b[0m\n");
+
+        let offset = 0;
+
+        // Đọc N dòng cuối cùng trước khi theo dõi.
+        if (fs.existsSync(logPath)) {
+            const content = fs.readFileSync(logPath, "utf8");
+
+            process.stdout.write(
+                content.split(/\r?\n/).slice(-lines).join("\n")
+            );
+
+            offset = fs.statSync(logPath).size;
+        } else {
+            console.log("Waiting for log file...");
+        }
+
+        const interval = setInterval(() => {
+            try {
+                if (!fs.existsSync(logPath)) return;
+
+                const stat = fs.statSync(logPath);
+
+                // File bị truncate.
+                if (stat.size < offset) {
+                    offset = 0;
+                }
+
+                if (stat.size === offset) return;
+
+                const fd = fs.openSync(logPath, "r");
+
+                try {
+                    const length = stat.size - offset;
+                    const buffer = Buffer.alloc(length);
+
+                    const bytesRead = fs.readSync(
+                        fd,
+                        buffer,
+                        0,
+                        length,
+                        offset
+                    );
+
+                    if (bytesRead > 0) {
+                        process.stdout.write(
+                            buffer.subarray(0, bytesRead)
+                        );
+
+                        offset += bytesRead;
+                    }
+                } finally {
+                    fs.closeSync(fd);
+                }
+            } catch (error) {
+                console.error(`[LOG ERROR] ${error.message}`);
+            }
+        }, 300);
+    }
 }
 
 module.exports = ProcessManager;

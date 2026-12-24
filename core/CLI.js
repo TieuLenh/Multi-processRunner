@@ -5,6 +5,7 @@ class CLI {
             action: null,
             targets: [],
             lines: 20,
+            follow: false,
             help: false
         };
 
@@ -30,6 +31,21 @@ class CLI {
 
                 seen.add("--help");
                 options.help = true;
+                continue;
+            }
+
+            if (arg === "--follow" || arg === "-f") {
+                if (seen.has("--follow")) {
+                    throw new Error("Duplicate option: --follow");
+                }
+
+                seen.add("--follow");
+                options.follow = true;
+
+                if (options.follow && options.action !== "logs") {
+                    throw new Error("--follow can only be used with --logs.");
+                }
+
                 continue;
             }
 
@@ -81,7 +97,7 @@ class CLI {
         }
 
         if (options.help) {
-            if (options.action || options.targets.length || seen.has("--lines")) {
+            if (options.action || options.targets.length || seen.has("--lines") || options.follow) {
                 throw new Error("--help cannot be combined with other options.");
             }
 
@@ -115,26 +131,12 @@ Usage:
   node runner.js --restart [target]
   node runner.js --status [target]
 
-  node runner.js --logs projectName:instanceName [--lines N]
+  node runner.js --logs projectName:instanceName [--lines N] [--follow]
 
 Targets:
   (empty)                 All processes
   projectName             All processes in a project
   projectName:instance    One specific process
-
-Examples:
-  node runner.js --init
-  node runner.js --init BE
-
-  node runner.js --start
-  node runner.js --start BE
-  node runner.js --start BE:BE
-  node runner.js --start API:gateway
-
-  node runner.js --stop API:gateway
-  node runner.js --restart API
-  node runner.js --status
-  node runner.js --logs API:gateway --lines 50
 `);
     }
 }

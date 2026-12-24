@@ -32,9 +32,11 @@ function main() {
                 configManager.init(APP_VERSION);
             }
 
-            if (options.target) {
-                configManager.addProject(options.target);
-                console.log(`Project "${options.target}" initialized.`);
+            if (options.targets?.length > 0) {
+                targets.forEach(targ => {
+                    configManager.addProject(targ);
+                });
+                console.log(`Project "${options.targets}" initialized.`);
             } else {
                 console.log("Process config initialized.");
             }
@@ -74,12 +76,18 @@ function main() {
                 return;
 
             case "logs":
-                result = manager.logs(
-                    options.targets,
-                    options.lines
-                );
-
-                console.log(result.content);
+                if (options.follow) {
+                    manager.followLogs(
+                        options.targets,
+                        options.lines
+                    );
+                } else {
+                    result = manager.logs(
+                        options.targets,
+                        options.lines
+                    );
+                    console.log(result.content);
+                }
                 return;
 
             default:
