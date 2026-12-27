@@ -2,11 +2,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 class StateManager {
-    constructor(statePath = "../runtime/processes.json") {
-        this.statePath = path.resolve(__dirname, statePath);
+    constructor(statePath = path.resolve(process.cwd(), "runtime", "processes.json")) {
+        this.statePath = path.resolve(statePath);
         this.stateDir = path.dirname(this.statePath);
         this.state = {};
-
         this.load();
     }
 

@@ -292,6 +292,28 @@ Quan hệ phân cấp:
 4. **Configuration Separation:** Cấu hình khai báo trong `process.config.json` được tách biệt với trạng thái runtime.
 5. **Extensibility:** Có thể mở rộng cấu hình instance với các thuộc tính như `dependsOn`, `healthCheck`, `restartPolicy`, `watch` mà không cần thay đổi cấu trúc phân cấp tổng thể.
 
+## 7. Đưa vào package của NodeJS
+
+- Phải đảm bảo có cấu hình bin trong package.json
+```json
+{
+    "name": "multi-process-runner",
+    "version": "2.3.4",
+    ...
+    "main": "index.js",
+    "bin": {
+        "{declared_name}": "./index.js"
+    }
+    ...
+}
+```
+- Chú ý: declared_name bạn đặt sẽ dùng tương tự npm
+- chạy lệnh: npm.cmd link 
+- Muốn thay đổi declared_name:
+```cmd
+npm.cmd unlink -g {declared_name cũ}
+npm.cmd link
+```
 ---
 
 **File:** `process.config.json`  

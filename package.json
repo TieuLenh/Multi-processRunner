@@ -1,15 +1,18 @@
 {
-    "name": "multi-project-process-manager",
-    "version": "1.0.1",
+    "name": "multi-process-runner",
+    "version": "2.3.4",
     "description": "Multi-project and multi-process manager for microservices and distributed systems",
-    "main": "runner.js",
+    "main": "index.js",
+    "bin": {
+        "mpr": "./index.js"
+    },
     "scripts": {
-        "help": "node runner.js --help",
-        "init": "node runner.js --init",
-        "start": "node runner.js --start",
-        "stop": "node runner.js --stop",
-        "restart": "node runner.js --restart",
-        "status": "node runner.js --status"
+        "help": "node index.js --help",
+        "init": "node index.js --init",
+        "start": "node index.js --start",
+        "stop": "node index.js --stop",
+        "restart": "node index.js --restart",
+        "status": "node index.js --status"
     },
     "engines": {
         "node": ">=18.0.0"

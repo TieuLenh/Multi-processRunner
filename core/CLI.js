@@ -1,4 +1,3 @@
-
 class CLI {
     static parse(argv) {
         const options = {

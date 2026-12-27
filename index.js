@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 const CLI = require("./core/CLI");
 const ConfigManager = require("./core/ConfigManager");
 const StateManager = require("./core/StateManager");
