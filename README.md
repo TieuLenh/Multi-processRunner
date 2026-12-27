@@ -311,7 +311,7 @@ Quan hệ phân cấp:
 - chạy lệnh: npm.cmd link 
 - Muốn thay đổi declared_name:
 ```cmd
-npm.cmd unlink -g {declared_name cũ}
+npm.cmd unlink -g multi-process-runner
 npm.cmd link
 ```
 ---
