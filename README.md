@@ -317,5 +317,5 @@ npm.cmd link
 ---
 
 **File:** `process.config.json`  
-**Configuration Version:** `1.0.1`  
+**Configuration Version:** `2.3.4`  
 **Purpose:** Multi-Project & Multi-Process Management for Microservices and Distributed Systems.
