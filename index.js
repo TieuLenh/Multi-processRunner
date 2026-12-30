@@ -24,6 +24,11 @@ function main() {
             return;
         }
 
+        if(options.action == 'version'){
+            console.log('version:', APP_VERSION);
+            return;
+        }
+
         const configManager = new ConfigManager();
 
         // Init config hoặc thêm project
@@ -69,11 +74,7 @@ function main() {
 
             case "status":
                 result = manager.status(options.targets);
-                break;
-
-            case "version":
-                console.log('version:', APP_VERSION);
-                return;
+                break;    
 
             case "logs":
                 if (options.follow) {

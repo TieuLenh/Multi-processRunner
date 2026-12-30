@@ -4,7 +4,7 @@
     "description": "Multi-project and multi-process manager for microservices and distributed systems",
     "main": "index.js",
     "bin": {
-        "mpr": "./index.js"
+        "runner": "./index.js"
     },
     "scripts": {
         "help": "node index.js --help",
