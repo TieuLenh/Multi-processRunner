@@ -195,19 +195,42 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         return [...result.values()];
     }
 
-    // Xác định đường dẫn log.
-    getLogPath(processInfo) {
-        const projectDir = path.join(
-            this.logDir,
-            processInfo.projectName
+    getLogDateStamp(date = new Date()) {
+        const day = String(date.getDate()).padStart(2, "0");
+        const month = String(date.getMonth() + 1).padStart(2, "0");
+        const year = date.getFullYear();
+
+        return `${day}-${month}-${year}`;
+    }
+
+    // Monolith: <logDir>/<projectName>/logs_dd-mm-yyyy.log
+    // Instance: <logDir>/<projectName>/<instanceName>/logs_dd-mm-yyyy.log
+    getLogPath(processInfo, date = new Date()) {
+        const isMonolith =
+            processInfo.type === "monolith" ||
+            processInfo.instanceName === processInfo.projectName;
+
+        const targetDir = isMonolith
+            ? path.join(this.logDir, processInfo.projectName)
+            : path.join(
+                  this.logDir,
+                  processInfo.projectName,
+                  processInfo.instanceName
+              );
+
+        fs.mkdirSync(targetDir, { recursive: true });
+
+        const filePath = path.join(
+            targetDir,
+            `logs_${this.getLogDateStamp(date)}.log`
         );
 
-        fs.mkdirSync(projectDir, { recursive: true });
+        // Tự tạo file rỗng nếu chưa tồn tại.
+        if (!fs.existsSync(filePath)) {
+            fs.closeSync(fs.openSync(filePath, "a"));
+        }
 
-        return path.join(
-            projectDir,
-            `${processInfo.instanceName}.log`
-        );
+        return filePath;
     }
 
     getIpcPath(processInfo) {

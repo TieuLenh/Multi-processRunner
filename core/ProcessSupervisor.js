@@ -1,6 +1,19 @@
 const fs = require("node:fs");
 const net = require("node:net");
+const path = require("node:path");
 const { spawn } = require("node:child_process");
+
+function getLogDateStamp(date = new Date()) {
+    const day = String(date.getDate()).padStart(2, "0");
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const year = date.getFullYear();
+    return `${day}-${month}-${year}`;
+}
+
+function resolveDailyLogPath(initialLogPath, date = new Date()) {
+    const dir = path.dirname(initialLogPath);
+    return path.join(dir, `logs_${getLogDateStamp(date)}.log`);
+}
 
 function main() {
     const encodedConfig = process.argv[2];
@@ -26,13 +39,26 @@ function main() {
         throw new Error("Invalid supervisor configuration.");
     }
 
-    fs.mkdirSync(require("node:path").dirname(logPath), {
-        recursive: true
-    });
-
-    // Mở file log ở chế độ append.
+    // Mở file log ở chế độ append theo ngày.
     // Ghi đồng bộ từng chunk để hạn chế mất log khi process bị dừng.
-    const logFd = fs.openSync(logPath, "a");
+    let currentLogPath = resolveDailyLogPath(logPath);
+    fs.mkdirSync(path.dirname(currentLogPath), { recursive: true });
+    let logFd = fs.openSync(currentLogPath, "a");
+
+    function ensureDailyLogFd() {
+        const nextLogPath = resolveDailyLogPath(logPath);
+        if (nextLogPath === currentLogPath) {
+            return;
+        }
+
+        try {
+            fs.closeSync(logFd);
+        } catch {}
+
+        fs.mkdirSync(path.dirname(nextLogPath), { recursive: true });
+        currentLogPath = nextLogPath;
+        logFd = fs.openSync(currentLogPath, "a");
+    }
 
     let child;
     let finished = false;
@@ -65,6 +91,7 @@ function main() {
         );
 
         try {
+            ensureDailyLogFd();
             fs.writeSync(logFd, cleanChunk);
         } catch (error) {
             process.stderr.write(
@@ -179,7 +206,6 @@ function main() {
     });
 
     ipcServer.listen(ipcPath);
-
 }
 
 try {
