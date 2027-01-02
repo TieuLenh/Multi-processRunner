@@ -101,13 +101,15 @@ function main() {
 
         ipcClients.clear();
 
-        ipcServer.close(() => {
-            if (process.platform !== "win32") {
-                try {
-                    fs.unlinkSync(ipcPath);
-                } catch {}
-            }
-        });
+        if (ipcServer.listening) {
+            ipcServer.close(() => {
+                if (process.platform !== "win32") {
+                    try {
+                        fs.unlinkSync(ipcPath);
+                    } catch {}
+                }
+            });
+        }
 
         process.exitCode = Number.isInteger(code) ? code : 1;
     }
@@ -178,31 +180,6 @@ function main() {
 
     ipcServer.listen(ipcPath);
 
-    child.stdout.on("data", chunk => {
-        writeOutput(process.stdout, chunk);
-    });
-
-    child.stderr.on("data", chunk => {
-        writeOutput(process.stderr, chunk);
-    });
-
-    child.on("error", error => {
-        writeOutput(
-            process.stderr,
-            Buffer.from(`[Supervisor] ${error.message}\n`)
-        );
-    });
-
-    child.on("close", (code, signal) => {
-        if (signal) {
-            writeOutput(
-                process.stderr,
-                Buffer.from(`[Supervisor] Process exited by signal: ${signal}\n`)
-            );
-        }
-
-        finish(code);
-    });
 }
 
 try {

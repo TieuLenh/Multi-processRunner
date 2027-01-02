@@ -397,11 +397,13 @@ $child = Start-Process -FilePath 'powershell.exe' \`
     }
 
     // Dừng một process và toàn bộ cây tiến trình.
-    stopOne(processInfo) {
+    stopOne(processInfo, preserveState = false) {
         const state = this.stateManager.get(processInfo.id);
 
         if (!state || !this.isProcessAlive(state.pid)) {
-            this.stateManager.remove(processInfo.id);
+            if (!preserveState) {
+                this.stateManager.remove(processInfo.id);
+            }
 
             return {
                 id: processInfo.id,
@@ -430,7 +432,9 @@ $child = Start-Process -FilePath 'powershell.exe' \`
                 process.kill(-Number(state.pid), "SIGTERM");
             }
 
-            this.stateManager.remove(processInfo.id);
+            if (!preserveState) {
+                this.stateManager.remove(processInfo.id);
+            }
 
             return {
                 id: processInfo.id,
@@ -440,7 +444,9 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             // Nếu process đã tự thoát trong lúc thực hiện stop,
             // chỉ cần dọn state tương ứng.
             if (!this.isProcessAlive(state.pid)) {
-                this.stateManager.remove(processInfo.id);
+                if (!preserveState) {
+                    this.stateManager.remove(processInfo.id);
+                }
 
                 return {
                     id: processInfo.id,
@@ -456,8 +462,23 @@ $child = Start-Process -FilePath 'powershell.exe' \`
 
     // Restart một process.
     restartOne(processInfo) {
-        this.stopOne(processInfo);
-        return this.startOne(processInfo);
+        const state = this.stateManager.get(processInfo.id);
+
+        if (state) {
+            this.stateManager.set(processInfo.id, {
+                ...state,
+                status: "restarting"
+            });
+        }
+
+        this.stopOne(processInfo, true);
+
+        try {
+            return this.startOne(processInfo);
+        } catch (error) {
+            this.stateManager.remove(processInfo.id);
+            throw error;
+        }
     }
 
     // Chạy thao tác hàng loạt.
@@ -538,6 +559,7 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         };
     }
 
+    
     followLogs(targets) {
         const matched = this.resolveTargets(targets);
 
@@ -567,69 +589,17 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             "\x1b[33mPress Ctrl+C to stop.\x1b[0m\n"
         );
 
-        let socket;
-        let retryTimer;
-        let retryCount = 0;
+        let socket = null;
+        let retryTimer = null;
         let connected = false;
         let stopped = false;
+        let reconnecting = false;
 
-        const maxRetries = 30;
+        const retryDelay = 1500;
 
-        const connect = () => {
-            if (stopped || connected) return;
+        const cleanup = () => {
+            if (stopped) return;
 
-            socket = net.createConnection(ipcPath);
-
-            socket.once("connect", () => {
-                connected = true;
-                clearTimeout(retryTimer);
-
-                console.log(
-                    "\x1b[32mConnected to live process output.\x1b[0m\n"
-                );
-            });
-
-            socket.on("data", chunk => {
-                process.stdout.write(chunk);
-            });
-
-            socket.once("error", error => {
-                if (connected || stopped) return;
-
-                console.error(
-                    `[IPC ERROR] ${error.code}: ${error.message}`
-                );
-
-                socket.destroy();
-
-                retryTimer = setTimeout(() => {
-                    retryCount++;
-
-                    if (retryCount >= maxRetries) {
-                        console.error(
-                            "\n[LOG ERROR] Unable to connect to process IPC."
-                        );
-
-                        stopped = true;
-                        process.exitCode = 1;
-                        return;
-                    }
-
-                    connect();
-                }, 200);
-            });
-
-            socket.once("close", () => {
-                if (connected || stopped) {
-                    stopped = true;
-                    return;
-                }
-            });
-        };
-
-        connect();
-
-        process.once("SIGINT", () => {
             stopped = true;
 
             clearTimeout(retryTimer);
@@ -637,6 +607,101 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             if (socket && !socket.destroyed) {
                 socket.destroy();
             }
+        };
+
+        const connect = () => {
+            if (stopped || connected) return;
+
+            socket = net.createConnection(ipcPath);
+
+            socket.once("connect", () => {
+                if (stopped) {
+                    socket.destroy();
+                    return;
+                }
+
+                connected = true;
+
+                if (reconnecting) {
+                    console.log(
+                        "\n\x1b[32mReconnected to live process output.\x1b[0m\n"
+                    );
+
+                    reconnecting = false;
+                } else {
+                    console.log(
+                        "\x1b[32mConnected to live process output.\x1b[0m\n"
+                    );
+                }
+            });
+
+            socket.on("data", chunk => {
+                process.stdout.write(chunk);
+            });
+
+            // Không retry ở error vì close sẽ xử lý cả
+            // trường hợp connect thất bại và mất kết nối.
+            socket.on("error", () => {});
+
+            socket.once("close", () => {
+                if (stopped) return;
+
+                connected = false;
+                reconnecting = true;
+
+                if (retryTimer) return;
+
+                console.log(
+                    "\n\x1b[33mConnection lost. Waiting for process restart...\x1b[0m"
+                );
+
+                retryTimer = setTimeout(() => {
+                    retryTimer = null;
+
+                    if (stopped) return;
+
+                    // Kiểm tra process có thực sự được khởi chạy lại không.
+                    const currentState = this.stateManager.get(
+                        processInfo.id
+                    );
+
+                    if (!currentState) {
+                        console.log(
+                            "\n\x1b[31mProcess stopped. Log following ended.\x1b[0m"
+                        );
+
+                        cleanup();
+                        return;
+                    }
+
+                    if (currentState.status === "restarting") {
+                        retryTimer = setTimeout(() => {
+                            retryTimer = null;
+                            connect();
+                        }, retryDelay);
+
+                        return;
+                    }
+
+                    if (!this.isProcessAlive(currentState.pid)) {
+                        console.log(
+                            "\n\x1b[31mProcess stopped. Log following ended.\x1b[0m"
+                        );
+
+                        cleanup();
+                        return;
+                    }
+
+                    connect();
+
+                }, retryDelay);
+            });
+        };
+
+        connect();
+
+        process.once("SIGINT", () => {
+            cleanup();
 
             console.log("\nStopped following logs.");
             process.exit(0);
