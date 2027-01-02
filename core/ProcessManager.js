@@ -1,6 +1,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
+const readline = require("node:readline");
+
 const {
     spawn,
     execFileSync
@@ -306,7 +308,6 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             return {
                 id: processInfo.id,
                 status: "skipped",
-                message: "Process is disabled."
             };
         }
 
@@ -573,7 +574,6 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         }
 
         const processInfo = matched[0];
-
         const state = this.stateManager.get(processInfo.id);
 
         if (!state || !this.isProcessAlive(state.pid)) {
@@ -583,86 +583,156 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         }
 
         const ipcPath = this.getIpcPath(processInfo);
+        const cycleDurationMs = 10000; // 1 chu kỳ retry = 10 giây
+        const retryStepMs = 1500;      // mỗi 1.5s thử kết nối lại 1 lần
 
         console.log(
             `Following live logs: \x1b[34m${processInfo.id}\x1b[0m`
         );
-
         console.log(
             "\x1b[33mPress Ctrl+C to stop.\x1b[0m\n"
         );
 
         let socket = null;
         let retryTimer = null;
+        let rl = null;
         let connected = false;
         let stopped = false;
         let reconnecting = false;
+        let prompting = false;
+        let cycleStartAt = null;
 
-        const retryDelay = 1500;
-
-        const cleanup = () => {
-            if (stopped) return;
-
-            stopped = true;
-
+        const clearRetryTimer = () => {
             if (retryTimer) {
                 clearTimeout(retryTimer);
                 retryTimer = null;
             }
+        };
+
+        const closePrompt = () => {
+            prompting = false;
+            if (rl) {
+                rl.close();
+                rl = null;
+            }
+        };
+
+        const cleanup = (exitCode = 0) => {
+            if (stopped) return;
+            stopped = true;
+
+            clearRetryTimer();
+            closePrompt();
 
             if (socket && !socket.destroyed) {
                 socket.destroy();
             }
+
+            process.exitCode = exitCode;
         };
 
-        // Kiểm tra state hiện tại trước khi reconnect.
-        const shouldContinue = () => {
-            const currentState = this.stateManager.get(
-                processInfo.id
-            );
+        // Đọc lại file state mới nhất để bắt được trạng thái restarting từ terminal khác
+        const getFreshState = () => {
+            try {
+                this.stateManager.load();
+            } catch {
+                // Bỏ qua lỗi tạm thời nếu file đang được ghi/rename (processes.json.tmp)
+            }
+            return this.stateManager.get(processInfo.id);
+        };
 
-            // Người dùng đã chủ động stop process.
+        const shouldContinue = () => {
+            const currentState = getFreshState();
+
             if (!currentState) {
                 return false;
             }
 
-            // Restart đang diễn ra, tiếp tục chờ.
             if (currentState.status === "restarting") {
                 return true;
             }
 
-            // Process đang được khởi chạy.
             if (currentState.status === "starting") {
-                return this.isProcessAlive(currentState.pid);
+                return currentState.pid ? this.isProcessAlive(currentState.pid) : true;
             }
 
-            // State tồn tại nhưng PID đã chết.
             return this.isProcessAlive(currentState.pid);
         };
 
-        const scheduleReconnect = () => {
-            if (stopped || retryTimer) return;
+        const askContinueRetry = () => {
+            if (stopped || connected || prompting) return;
+
+            if (!process.stdin.isTTY) {
+                console.error(
+                    "\n\x1b[31mUnable to reconnect after 10s (non-interactive terminal). Stopping.\x1b[0m"
+                );
+                cleanup(1);
+                return;
+            }
+
+            prompting = true;
+            rl = readline.createInterface({
+                input: process.stdin,
+                output: process.stdout
+            });
+
+            rl.question(
+                "\n\x1b[33mUnable to reconnect after 10s. Continue retrying? (Y/n): \x1b[0m",
+                answer => {
+                    const normalized = String(answer || "").trim().toLowerCase();
+                    closePrompt();
+
+                    if (stopped || connected) return;
+
+                    if (normalized === "n" || normalized === "no") {
+                        console.log("\x1b[31mStopped retrying. Log following ended.\x1b[0m");
+                        cleanup(0);
+                        return;
+                    }
+
+                    if (normalized === "y" || normalized === "yes" || normalized === "") {
+                        // Bắt đầu chu kỳ 10s mới
+                        cycleStartAt = Date.now();
+                        console.log("\x1b[36mRetrying connection for another 10s...\x1b[0m");
+                        connect();
+                        return;
+                    }
+
+                    console.log("\x1b[31mInvalid input. Please enter Y or n.\x1b[0m");
+                    askContinueRetry();
+                }
+            );
+        };
+
+        const scheduleNextAttempt = () => {
+            if (stopped || connected || retryTimer || prompting) return;
+
+            if (cycleStartAt === null) {
+                cycleStartAt = Date.now();
+            }
+
+            const elapsed = Date.now() - cycleStartAt;
+
+            // Đã hết 1 chu kỳ 10s mà vẫn chưa kết nối lại được -> hỏi Y/n
+            if (elapsed >= cycleDurationMs) {
+                cycleStartAt = null;
+                askContinueRetry();
+                return;
+            }
+
+            const remaining = cycleDurationMs - elapsed;
+            const waitMs = Math.min(retryStepMs, remaining);
 
             retryTimer = setTimeout(() => {
                 retryTimer = null;
-
-                if (stopped) return;
-
-                if (!shouldContinue()) {
-                    console.log(
-                        "\n\x1b[31mProcess stopped. Log following ended.\x1b[0m"
-                    );
-
-                    cleanup();
-                    return;
-                }
+                if (stopped || connected || prompting) return;
 
                 connect();
-            }, retryDelay);
+            }, waitMs);
         };
 
         const connect = () => {
-            if (stopped || connected) return;
+            if (stopped || connected || prompting) return;
 
             socket = net.createConnection(ipcPath);
 
@@ -673,12 +743,14 @@ $child = Start-Process -FilePath 'powershell.exe' \`
                 }
 
                 connected = true;
+                cycleStartAt = null;
+                clearRetryTimer();
+                closePrompt();
 
                 if (reconnecting) {
                     console.log(
                         "\n\x1b[32mReconnected to live process output.\x1b[0m\n"
                     );
-
                     reconnecting = false;
                 } else {
                     console.log(
@@ -691,33 +763,54 @@ $child = Start-Process -FilePath 'powershell.exe' \`
                 process.stdout.write(chunk);
             });
 
-            // Không retry tại error vì close sẽ xử lý
-            // cả trường hợp connect thất bại và mất kết nối.
+            // Không xử lý retry ở error để tránh chạy trùng với close
             socket.on("error", () => {});
 
             socket.once("close", () => {
                 if (stopped) return;
 
+                const wasConnected = connected;
                 connected = false;
                 reconnecting = true;
 
-                console.log(
-                    "\n\x1b[33mConnection lost. Waiting for process restart...\x1b[0m"
-                );
+                // Nếu vừa đang chạy bình thường mà mất kết nối -> bắt đầu chu kỳ 10s mới
+                if (wasConnected || cycleStartAt === null) {
+                    cycleStartAt = Date.now();
+                    console.log(
+                        "\n\x1b[33mConnection lost. Waiting for process restart (10s cycle)...\x1b[0m"
+                    );
+                }
 
-                scheduleReconnect();
+                // Nếu state đã bị xóa hẳn (user gọi --stop) và không phải đang restart -> dừng ngay
+                if (!shouldContinue() && !wasConnected) {
+                    // Nếu đang trong chu kỳ 10s (ví dụ vừa restart xong nhưng IPC chưa mở kịp),
+                    // vẫn tiếp tục hết chu kỳ rồi hỏi Y/n nếu muốn.
+                    scheduleNextAttempt();
+                    return;
+                }
+
+                if (!shouldContinue() && wasConnected) {
+                    console.log(
+                        "\n\x1b[31mProcess stopped. Log following ended.\x1b[0m"
+                    );
+                    cleanup(0);
+                    return;
+                }
+
+                scheduleNextAttempt();
             });
         };
 
         connect();
 
         process.once("SIGINT", () => {
-            cleanup();
-
+            cleanup(0);
             console.log("\nStopped following logs.");
             process.exit(0);
         });
     }
+
+
 }
 
 module.exports = ProcessManager;

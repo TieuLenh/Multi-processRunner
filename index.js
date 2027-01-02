@@ -80,8 +80,7 @@ function main() {
             case "logs":
                 if (options.follow) {
                     manager.followLogs(
-                        options.targets,
-                        options.lines
+                        options.targets
                     );
                 } else {
                     result = manager.logs(
