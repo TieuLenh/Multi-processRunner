@@ -314,6 +314,10 @@ Quan hệ phân cấp:
 npm.cmd unlink -g multi-process-runner
 npm.cmd link
 ```
+## 8. Đối tượng sử dụng
+- Với ngời chỉ cần chạy dự án: chỉ cần link và dùng
+- Với người muốn cấu hình chuyên sâu: cần `npm install` để cài devDependency modules
+    - dotenv: Bạn có thể tự cấu hình thêm ở .env thư mục gõ lệnh init
 ---
 
 **File:** `process.config.json`  

@@ -5,13 +5,14 @@ const StateManager = require("./core/StateManager");
 const ProcessManager = require("./core/ProcessManager");
 const APP_VERSION = 'v2.3.4';
 
-function printResults(results) {
+function printResults(results, tableName) {
     if (!Array.isArray(results)) {
         console.log(results);
         return;
     }
-    console.log();
+    console.log(`--- ${typeof tableName === 'string' ? tableName.toUpperCase() + ' ' : ' '}TABLE ---`);
     console.table(results);
+    console.log();
 }
 
 function main() {
@@ -95,7 +96,7 @@ function main() {
                 throw new Error(`Unsupported action: ${options.action}`);
         }
 
-        printResults(result);
+        printResults(result, options.action);
     } catch (error) {
         console.error(`[ERROR] ${error.message}`);
         process.exitCode = 1;

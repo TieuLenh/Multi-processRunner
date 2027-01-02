@@ -1,6 +1,12 @@
+const {
+    NODE_ENV,
+} = require('../configs/config.js');
+
 class CLI {
     static parse(argv) {
-        console.log("ARGV:", argv);
+
+        if(NODE_ENV === 'development') console.log("ARGV:", argv);
+
         const options = {
             action: null,
             targets: [],
@@ -96,6 +102,8 @@ class CLI {
             throw new Error(`Unknown option or unexpected argument: ${arg}`);
         }
 
+        if(NODE_ENV === 'development') console.log('OPTION:', options);
+
         if (options.help) {
             if (options.action || options.targets.length || seen.has("--lines") || options.follow) {
                 throw new Error("--help cannot be combined with other options.");
@@ -107,12 +115,6 @@ class CLI {
         if (!options.action) {
             throw new Error("Missing action. Use --help for instructions.");
         }
-
-        console.log({
-            action: options.action,
-            targets: options.targets,
-            follow: options.follow
-        });
 
         if (options.action === "logs" && options.targets.length !== 1) {
             throw new Error("--logs requires exactly one process target.");

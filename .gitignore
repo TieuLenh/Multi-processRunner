@@ -12,3 +12,5 @@ process.config.json
 dist
 
 README.md
+
+.env
