@@ -1,5 +1,6 @@
 class CLI {
     static parse(argv) {
+        console.log("ARGV:", argv);
         const options = {
             action: null,
             targets: [],
@@ -62,7 +63,7 @@ class CLI {
 
                 while (
                     i + 1 < argv.length &&
-                    !argv[i + 1].startsWith("--")
+                    !argv[i + 1].startsWith("-")
                 ) {
                     options.targets.push(argv[++i]);
                 }
@@ -70,7 +71,7 @@ class CLI {
                 continue;
             }
 
-            if (arg === "--lines") {
+            if (arg === "--lines" || arg === '-l') {
                 if (seen.has(arg)) {
                     throw new Error("Duplicate option: --lines");
                 }
@@ -106,6 +107,12 @@ class CLI {
         if (!options.action) {
             throw new Error("Missing action. Use --help for instructions.");
         }
+
+        console.log({
+            action: options.action,
+            targets: options.targets,
+            follow: options.follow
+        });
 
         if (options.action === "logs" && options.targets.length !== 1) {
             throw new Error("--logs requires exactly one process target.");
