@@ -263,7 +263,8 @@ $child = Start-Process -FilePath 'powershell.exe' \`
                 id: processInfo.id,
                 status: "stopped",
                 pid: state?.pid ?? null,
-                enabled: processInfo.enabled
+                enabled: processInfo.enabled,
+                logs: this.getLogPath(processInfo)
             };
         }
 
@@ -271,7 +272,8 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             id: processInfo.id,
             status: "running",
             pid: state.pid,
-            enabled: processInfo.enabled
+            enabled: processInfo.enabled,
+            logs: this.getLogPath(processInfo)
         };
     }
 
@@ -291,7 +293,8 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             return {
                 id: processInfo.id,
                 status: "already-running",
-                pid: current.pid
+                pid: current.pid,
+                logs: this.getLogPath(processInfo)
             };
         }
 
@@ -364,7 +367,8 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         return {
             id: processInfo.id,
             status: "starting",
-            pid
+            pid,
+            logs: this.getLogPath(processInfo)
         };
     }
 
