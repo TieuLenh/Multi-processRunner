@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const net = require("node:net");
 const {
     spawn,
     execFileSync
@@ -54,7 +55,8 @@ class ProcessManager {
             args: processInfo.cmd.slice(1),
             cwd: processInfo.path,
             env: processInfo.env || {},
-            logPath
+            logPath,
+            ipcPath: this.getIpcPath(processInfo)
         };
 
         const payload = Buffer
@@ -206,6 +208,27 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         );
     }
 
+    getIpcPath(processInfo) {
+        const ipcDir = path.join(
+            path.dirname(this.logDir),
+            "ipc"
+        );
+
+        fs.mkdirSync(ipcDir, {
+            recursive: true
+        });
+
+        const socketName = Buffer
+            .from(processInfo.id)
+            .toString("hex");
+
+        if (process.platform === "win32") {
+            return `\\\\.\\pipe\\multi-process-runner-${socketName}`;
+        }
+
+        return path.join(ipcDir, `${socketName}.sock`);
+    }
+
     // Kiểm tra PID còn tồn tại hay không.
     isProcessAlive(pid) {
         const processId = Number(pid);
@@ -330,7 +353,8 @@ $child = Start-Process -FilePath 'powershell.exe' \`
                         args: processInfo.cmd.slice(1),
                         cwd: processInfo.path,
                         env: processInfo.env || {},
-                        logPath
+                        logPath,
+                        ipcPath: this.getIpcPath(processInfo)
                     }),
                     "utf8"
                 )
@@ -514,75 +538,109 @@ $child = Start-Process -FilePath 'powershell.exe' \`
         };
     }
 
-    followLogs(targets, lines = 20) {
+    followLogs(targets) {
         const matched = this.resolveTargets(targets);
 
         if (matched.length !== 1) {
-            throw new Error("--logs requires exactly one process target.");
+            throw new Error(
+                "--logs requires exactly one process target."
+            );
         }
 
         const processInfo = matched[0];
-        const logPath = this.getLogPath(processInfo);
 
-        console.log(`Following logs: \x1b[34m${processInfo.id}\x1b[0m`);
-        console.log("\x1b[33mPress Ctrl+C to stop.\x1b[0m\n");
+        const state = this.stateManager.get(processInfo.id);
 
-        let offset = 0;
-
-        // Đọc N dòng cuối cùng trước khi theo dõi.
-        if (fs.existsSync(logPath)) {
-            const content = fs.readFileSync(logPath, "utf8");
-
-            process.stdout.write(
-                content.split(/\r?\n/).slice(-lines).join("\n")
+        if (!state || !this.isProcessAlive(state.pid)) {
+            throw new Error(
+                `Process "${processInfo.id}" is not running.`
             );
-
-            offset = fs.statSync(logPath).size;
-        } else {
-            console.log("Waiting for log file...");
         }
 
-        const interval = setInterval(() => {
-            try {
-                if (!fs.existsSync(logPath)) return;
+        const ipcPath = this.getIpcPath(processInfo);
 
-                const stat = fs.statSync(logPath);
+        console.log(
+            `Following live logs: \x1b[34m${processInfo.id}\x1b[0m`
+        );
 
-                // File bị truncate.
-                if (stat.size < offset) {
-                    offset = 0;
-                }
+        console.log(
+            "\x1b[33mPress Ctrl+C to stop.\x1b[0m\n"
+        );
 
-                if (stat.size === offset) return;
+        let socket;
+        let retryTimer;
+        let retryCount = 0;
+        let connected = false;
+        let stopped = false;
 
-                const fd = fs.openSync(logPath, "r");
+        const maxRetries = 30;
 
-                try {
-                    const length = stat.size - offset;
-                    const buffer = Buffer.alloc(length);
+        const connect = () => {
+            if (stopped || connected) return;
 
-                    const bytesRead = fs.readSync(
-                        fd,
-                        buffer,
-                        0,
-                        length,
-                        offset
-                    );
+            socket = net.createConnection(ipcPath);
 
-                    if (bytesRead > 0) {
-                        process.stdout.write(
-                            buffer.subarray(0, bytesRead)
+            socket.once("connect", () => {
+                connected = true;
+                clearTimeout(retryTimer);
+
+                console.log(
+                    "\x1b[32mConnected to live process output.\x1b[0m\n"
+                );
+            });
+
+            socket.on("data", chunk => {
+                process.stdout.write(chunk);
+            });
+
+            socket.once("error", error => {
+                if (connected || stopped) return;
+
+                console.error(
+                    `[IPC ERROR] ${error.code}: ${error.message}`
+                );
+
+                socket.destroy();
+
+                retryTimer = setTimeout(() => {
+                    retryCount++;
+
+                    if (retryCount >= maxRetries) {
+                        console.error(
+                            "\n[LOG ERROR] Unable to connect to process IPC."
                         );
 
-                        offset += bytesRead;
+                        stopped = true;
+                        process.exitCode = 1;
+                        return;
                     }
-                } finally {
-                    fs.closeSync(fd);
+
+                    connect();
+                }, 200);
+            });
+
+            socket.once("close", () => {
+                if (connected || stopped) {
+                    stopped = true;
+                    return;
                 }
-            } catch (error) {
-                console.error(`[LOG ERROR] ${error.message}`);
+            });
+        };
+
+        connect();
+
+        process.once("SIGINT", () => {
+            stopped = true;
+
+            clearTimeout(retryTimer);
+
+            if (socket && !socket.destroyed) {
+                socket.destroy();
             }
-        }, 300);
+
+            console.log("\nStopped following logs.");
+            process.exit(0);
+        });
     }
 }
 

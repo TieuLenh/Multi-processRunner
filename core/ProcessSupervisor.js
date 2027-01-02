@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const net = require("node:net");
 const { spawn } = require("node:child_process");
 
 function main() {
@@ -17,10 +18,11 @@ function main() {
         args,
         cwd,
         env,
-        logPath
+        logPath,
+        ipcPath
     } = config;
 
-    if (!command || !Array.isArray(args) || !cwd || !logPath) {
+    if (!command || !Array.isArray(args) || !cwd || !logPath || !ipcPath) {
         throw new Error("Invalid supervisor configuration.");
     }
 
@@ -34,6 +36,19 @@ function main() {
 
     let child;
     let finished = false;
+    const ipcClients = new Set();
+
+    const ipcServer = net.createServer(socket => {
+        ipcClients.add(socket);
+
+        socket.on("error", () => {
+            ipcClients.delete(socket);
+        });
+
+        socket.on("close", () => {
+            ipcClients.delete(socket);
+        });
+    });
 
     function stripAnsi(text) {
         return text.replace(
@@ -57,7 +72,14 @@ function main() {
             );
         }
 
-        // Terminal vẫn nhận output gốc, giữ nguyên màu sắc
+        // Gửi output gốc, giữ nguyên ANSI, đến các CLI đang kết nối.
+        for (const socket of ipcClients) {
+            if (!socket.destroyed) {
+                socket.write(chunk);
+            }
+        }
+
+        // Giữ nguyên cơ chế chuyển tiếp output cũ.
         if (stream && !stream.destroyed) {
             stream.write(chunk);
         }
@@ -65,43 +87,96 @@ function main() {
 
     function finish(code) {
         if (finished) return;
+
         finished = true;
 
         try {
             fs.closeSync(logFd);
         } catch {}
 
+        // Đóng IPC server khi process con kết thúc.
+        for (const socket of ipcClients) {
+            socket.destroy();
+        }
+
+        ipcClients.clear();
+
+        ipcServer.close(() => {
+            if (process.platform !== "win32") {
+                try {
+                    fs.unlinkSync(ipcPath);
+                } catch {}
+            }
+        });
+
         process.exitCode = Number.isInteger(code) ? code : 1;
     }
 
-    try {
-        child = spawn(command, args, {
-            cwd,
-            env: {
-                ...process.env,
-                ...env
-            },
+    ipcServer.once("listening", () => {
+        try {
+            child = spawn(command, args, {
+                cwd,
+                env: {
+                    ...process.env,
+                    ...env
+                },
 
-            // Windows cần shell để chạy được npm.cmd, npx.cmd...
-            shell: process.platform === "win32",
+                shell: process.platform === "win32",
 
-            windowsHide: true,
+                windowsHide: true,
 
-            stdio: [
-                "ignore",
-                "pipe",
-                "pipe"
-            ]
+                stdio: [
+                    "ignore",
+                    "pipe",
+                    "pipe"
+                ]
+            });
+        } catch (error) {
+            writeOutput(
+                process.stderr,
+                Buffer.from(`[Supervisor] ${error.stack || error.message}\n`)
+            );
+
+            finish(1);
+            return;
+        }
+
+        child.stdout.on("data", chunk => {
+            writeOutput(process.stdout, chunk);
         });
-    } catch (error) {
-        writeOutput(
-            process.stderr,
-            Buffer.from(`[Supervisor] ${error.stack || error.message}\n`)
+
+        child.stderr.on("data", chunk => {
+            writeOutput(process.stderr, chunk);
+        });
+
+        child.on("error", error => {
+            writeOutput(
+                process.stderr,
+                Buffer.from(`[Supervisor] ${error.message}\n`)
+            );
+        });
+
+        child.on("close", (code, signal) => {
+            if (signal) {
+                writeOutput(
+                    process.stderr,
+                    Buffer.from(`[Supervisor] Process exited by signal: ${signal}\n`)
+                );
+            }
+
+            finish(code);
+        });
+    });
+
+    ipcServer.once("error", error => {
+        process.stderr.write(
+            `[Supervisor] IPC server error: ${error.message}\n`
         );
 
         finish(1);
-        return;
-    }
+    });
+
+    ipcServer.listen(ipcPath);
 
     child.stdout.on("data", chunk => {
         writeOutput(process.stdout, chunk);
