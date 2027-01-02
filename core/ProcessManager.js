@@ -262,9 +262,9 @@ $child = Start-Process -FilePath 'powershell.exe' \`
             return {
                 id: processInfo.id,
                 status: "stopped",
-                pid: state?.pid ?? null,
+                // pid: state?.pid ?? null,
                 enabled: processInfo.enabled,
-                logs: this.getLogPath(processInfo)
+                // logs: this.getLogPath(processInfo) ?? null
             };
         }
 
